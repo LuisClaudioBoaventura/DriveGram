@@ -259,4 +259,11 @@ describe('integration: embedded server security & Red Locker auth', () => {
     });
     assert.equal(badUpdate.status, 400);
   });
+
+  it('serves /api/telegram/status and /api/telegram/pending-uploads cleanly', async () => {
+    const statusRes = await httpRequest('GET', '/api/telegram/status');
+    assert.equal(statusRes.status, 200);
+    const pendingRes = await httpRequest('GET', '/api/telegram/pending-uploads');
+    assert.equal(pendingRes.status, 200);
+  });
 });
