@@ -48,7 +48,8 @@ import {
   isSafeMediaOrRelativeUrl,
   safeFetch,
   parseByteRange,
-  stripDangerousKeys
+  stripDangerousKeys,
+  sanitizeErrorMessage
 } from './utils/security.js';
 import { downloadYouTubeVideoToFile } from './youtube-downloader.js';
 import { FileType, DriveItem } from '../src/types/index.js';
@@ -77,20 +78,23 @@ export function enforceLogFileSizeLimit(): void {
       if (fs.existsSync(logPath)) {
         const stat = fs.statSync(logPath);
         if (stat.size >= MAX_LOG_FILE_SIZE_BYTES) {
+          const rotatedPath = `${logPath}.1`;
           try {
-            fs.unlinkSync(logPath);
+            // Rotação real: preserva o histórico recente em drivegram.log.1 antes de reiniciar o log ativo
+            if (fs.existsSync(rotatedPath)) {
+              fs.unlinkSync(rotatedPath);
+            }
+            fs.renameSync(logPath, rotatedPath);
           } catch (_) {
+            // No Windows, se um handle do processo pai mantiver drivegram.log aberto,
+            // copia o conteúdo atual para .1 e trunca o arquivo ativo para 0.
+            try {
+              fs.copyFileSync(logPath, rotatedPath);
+            } catch (_) {}
             try {
               fs.truncateSync(logPath, 0);
             } catch (_) {}
           }
-          // Caso o arquivo tenha sido desvinculado mas um descritor de stdout do processo pai
-          // ainda aponte para ele no Windows, garante truncamento se o caminho ainda existir.
-          try {
-            if (fs.existsSync(logPath) && fs.statSync(logPath).size > 0) {
-              fs.truncateSync(logPath, 0);
-            }
-          } catch (_) {}
         }
       }
     } catch (_) {}
@@ -171,6 +175,30 @@ const PORT = process.env.PORT || 5000;
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+
+// Sanitiza mensagens de erro 5xx para não vazar caminhos absolutos do host ou stack traces
+app.use((_req, res, next) => {
+  const originalJson = res.json.bind(res);
+  res.json = ((body: any) => {
+    if (res.statusCode >= 500 && body && typeof body === 'object' && !Array.isArray(body)) {
+      const sanitized: Record<string, any> = { ...body };
+      if (typeof sanitized.error === 'string') {
+        sanitized.error = sanitizeErrorMessage(sanitized.error, 'Erro interno do servidor');
+      }
+      if (typeof sanitized.message === 'string') {
+        sanitized.message = sanitizeErrorMessage(sanitized.message, 'Erro interno do servidor');
+      }
+      if (typeof sanitized.details === 'string') {
+        sanitized.details = sanitizeErrorMessage(sanitized.details, '');
+      }
+      return originalJson(sanitized);
+    }
+    return originalJson(body);
+  }) as typeof res.json;
   next();
 });
 
@@ -179,7 +207,87 @@ app.use(cors({
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
   allowedHeaders: ['*']
 }));
-app.use(express.json({ limit: '50mb' }));
+
+// Limite JSON em dois níveis: 2 MB padrão global, 25 MB apenas em rotas de mídia/capa/backup
+const defaultJsonParser = express.json({ limit: '2mb' });
+const largeJsonParser = express.json({ limit: '25mb' });
+const LARGE_JSON_ROUTE_PREFIXES = [
+  '/api/books',
+  '/api/comics',
+  '/api/videos',
+  '/api/personal-videos',
+  '/api/recipes',
+  '/api/series',
+  '/api/audio-shows',
+  '/api/podcasts',
+  '/api/adult-videos',
+  '/api/adult-performers',
+  '/api/sagas',
+  '/api/book-sagas',
+  '/api/covers',
+  '/api/settings',
+  '/api/database'
+];
+
+app.use((req, res, next) => {
+  const isMutation = req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH';
+  const reqPath = req.path || '';
+  if (isMutation && LARGE_JSON_ROUTE_PREFIXES.some(prefix => reqPath.startsWith(prefix))) {
+    return largeJsonParser(req, res, next);
+  }
+  return defaultJsonParser(req, res, next);
+});
+
+// Rate limiter leve em memória para endpoints sensíveis (sem dependências extras)
+const rateLimiterBuckets = new Map<string, { count: number; resetAt: number }>();
+const rateLimiterCleanup = setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of rateLimiterBuckets.entries()) {
+    if (now >= v.resetAt) rateLimiterBuckets.delete(k);
+  }
+}, 60 * 1000);
+if (typeof rateLimiterCleanup.unref === 'function') {
+  rateLimiterCleanup.unref();
+}
+
+function createRateLimiter(options: { name: string; windowMs: number; max: number; message: string }) {
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const ip = req.socket.remoteAddress || 'local';
+    const key = `${options.name}:${ip}`;
+    const now = Date.now();
+    const entry = rateLimiterBuckets.get(key);
+    if (!entry || now >= entry.resetAt) {
+      rateLimiterBuckets.set(key, { count: 1, resetAt: now + options.windowMs });
+      return next();
+    }
+    entry.count += 1;
+    if (entry.count > options.max) {
+      const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      return res.status(429).json({ error: options.message, retryAfterSec });
+    }
+    return next();
+  };
+}
+
+const vaultAuthRateLimiter = createRateLimiter({
+  name: 'vault-auth',
+  windowMs: 60 * 1000,
+  max: 20,
+  message: 'Muitas tentativas de autenticação no Red Locker. Aguarde um minuto.'
+});
+const telegramAuthRateLimiter = createRateLimiter({
+  name: 'telegram-auth',
+  windowMs: 60 * 1000,
+  max: 15,
+  message: 'Muitas tentativas de login no Telegram. Aguarde um minuto.'
+});
+const systemActionRateLimiter = createRateLimiter({
+  name: 'system-action',
+  windowMs: 60 * 1000,
+  max: 20,
+  message: 'Limite de ações do sistema excedido. Aguarde um minuto.'
+});
 
 function getFileType(extension: string): FileType {
   const ext = extension.toLowerCase().replace('.', '');
@@ -1794,7 +1902,7 @@ const desktopUpdateState: UpdateDownloadState = {
   installerPath: null
 };
 
-app.post('/api/system/open-uploads-folder', (req, res) => {
+app.post('/api/system/open-uploads-folder', systemActionRateLimiter, (req, res) => {
   try {
     let targetPath = UPLOADS_DIR;
 
@@ -1862,7 +1970,7 @@ app.post('/api/system/open-uploads-folder', (req, res) => {
   }
 });
 
-app.post('/api/system/open-logs-folder', (_req, res) => {
+app.post('/api/system/open-logs-folder', systemActionRateLimiter, (_req, res) => {
   try {
     const dataDir = process.env.DRIVEGRAM_DATA_DIR || process.env.DATA_DIR || path.join(__dirname, '..', 'data');
     if (!fs.existsSync(dataDir)) {
@@ -1885,7 +1993,7 @@ app.post('/api/system/open-logs-folder', (_req, res) => {
   }
 });
 
-app.post('/api/system/open-url', (req, res) => {
+app.post('/api/system/open-url', systemActionRateLimiter, (req, res) => {
   const { url } = req.body;
   if (!isValidHttpUrl(url)) {
     return res.status(400).json({ error: 'URL inválida (apenas HTTP/HTTPS permitidos)' });
@@ -1905,7 +2013,7 @@ app.post('/api/system/open-url', (req, res) => {
   }
 });
 
-app.post('/api/system/download-and-run-update', async (req, res) => {
+app.post('/api/system/download-and-run-update', systemActionRateLimiter, async (req, res) => {
   const { downloadUrl, version } = req.body;
   if (!isOfficialReleaseUrl(downloadUrl)) {
     return res.status(400).json({ error: 'URL de atualização não autorizada (use apenas releases oficiais do GitHub DriveGram)' });
@@ -5594,7 +5702,7 @@ app.get('/api/adult-vault/status', (req, res) => {
   });
 });
 
-app.post('/api/adult-vault/setup', (req, res) => {
+app.post('/api/adult-vault/setup', vaultAuthRateLimiter, (req, res) => {
   const currentStatus = db.getAdultVaultStatus();
   if (currentStatus.isConfigured) {
     return res.status(409).json({ error: 'O cofre já está configurado. Use alterar senha ou recuperação.' });
@@ -5612,7 +5720,7 @@ app.post('/api/adult-vault/setup', (req, res) => {
   }
 });
 
-app.post('/api/adult-vault/verify', (req, res) => {
+app.post('/api/adult-vault/verify', vaultAuthRateLimiter, (req, res) => {
   const lockout = checkVaultLockout(req);
   if (lockout.locked) {
     return res.status(429).json({
@@ -5641,7 +5749,7 @@ app.post('/api/adult-vault/lock', (req, res) => {
   res.json({ success: true, unlocked: false });
 });
 
-app.post('/api/adult-vault/recover', (req, res) => {
+app.post('/api/adult-vault/recover', vaultAuthRateLimiter, (req, res) => {
   const lockout = checkVaultLockout(req);
   if (lockout.locked) {
     return res.status(429).json({
@@ -5665,17 +5773,27 @@ app.post('/api/adult-vault/recover', (req, res) => {
   }
 });
 
-app.post('/api/adult-vault/change-password', (req, res) => {
+app.post('/api/adult-vault/change-password', vaultAuthRateLimiter, (req, res) => {
+  const lockout = checkVaultLockout(req);
+  if (lockout.locked) {
+    return res.status(429).json({
+      error: `Muitas tentativas incorretas. Aguarde ${lockout.retryAfterSec}s.`,
+      unlocked: false,
+      retryAfterSec: lockout.retryAfterSec
+    });
+  }
   const { currentPassword, newPassword, recoveryQuestion, recoveryAnswer, hint } = req.body;
   if (!currentPassword) {
     return res.status(400).json({ error: 'Senha atual é obrigatória' });
   }
   const success = db.changeAdultVaultSettings(currentPassword, newPassword, recoveryQuestion, recoveryAnswer, hint);
   if (success) {
+    clearVaultFailures(req);
     adultVaultSessions.clear();
     const token = createAdultVaultSession(res);
     res.json({ success: true, unlocked: true, token, message: 'Configurações atualizadas com sucesso' });
   } else {
+    recordVaultFailure(req);
     res.status(401).json({ error: 'Senha atual incorreta' });
   }
 });
@@ -5942,7 +6060,7 @@ app.get('/api/telegram/status', (_req, res) => {
   }
 });
 
-app.post('/api/telegram/qr/start', async (req, res) => {
+app.post('/api/telegram/qr/start', telegramAuthRateLimiter, async (req, res) => {
   const { apiId, apiHash, password } = req.body;
   const result = await telegramService.startQrLogin(
     apiId ? parseInt(apiId, 10) : undefined,
@@ -5956,7 +6074,7 @@ app.get('/api/telegram/qr/status', (_req, res) => {
   res.json(telegramService.getQrStatus());
 });
 
-app.post('/api/telegram/send-code', async (req, res) => {
+app.post('/api/telegram/send-code', telegramAuthRateLimiter, async (req, res) => {
   const { apiId, apiHash, phone } = req.body;
   if (!phone) {
     return res.status(400).json({ error: 'Telefone é obrigatório.' });
@@ -5969,7 +6087,7 @@ app.post('/api/telegram/send-code', async (req, res) => {
   res.json(result);
 });
 
-app.post('/api/telegram/sign-in', async (req, res) => {
+app.post('/api/telegram/sign-in', telegramAuthRateLimiter, async (req, res) => {
   const { code, password } = req.body;
   if (!code) return res.status(400).json({ error: 'Código de confirmação é obrigatório.' });
   const result = await telegramService.signInWithCode(code, password);
@@ -6953,6 +7071,19 @@ if (STATIC_DIR) {
     `);
   });
 }
+
+// Tratador global de erros (evita stack traces HTML do Express e garante códigos 400/413/500 limpos)
+app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) return next(err);
+  if (err?.type === 'entity.too.large' || err?.status === 413) {
+    return res.status(413).json({ error: 'Payload excede o limite permitido.' });
+  }
+  if (err instanceof SyntaxError && 'body' in err) {
+    return res.status(400).json({ error: 'JSON inválido na requisição.' });
+  }
+  console.error('[HTTP Error]', sanitizeErrorMessage(err?.message || String(err)));
+  return res.status(500).json({ error: sanitizeErrorMessage(err?.message, 'Erro interno do servidor') });
+});
 
 const httpServer = app.listen(Number(PORT), '0.0.0.0', () => {
   console.log(`🚀 DriveGram server running on port ${PORT}`);

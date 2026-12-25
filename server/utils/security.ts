@@ -306,3 +306,25 @@ export function stripDangerousKeys<T extends Record<string, any>>(obj: T, disall
   }
   return result as Partial<T>;
 }
+
+/**
+ * Remove caminhos absolutos do sistema operacional e stack traces de mensagens de erro HTTP 5xx.
+ */
+export function sanitizeErrorMessage(input: unknown, fallback = 'Erro interno do servidor'): string {
+  if (typeof input !== 'string') return fallback;
+  let cleaned = input
+    // Mantém apenas a primeira linha (evita stack traces multi-linha)
+    .split(/\r?\n/)[0]
+    .trim();
+  if (!cleaned) return fallback;
+  // Remove caminhos absolutos Windows (C:\..., D:/...) e UNC (\\host\share\...)
+  cleaned = cleaned.replace(/[A-Za-z]:\\(?:[^\s"'<>|:*?]+\\)*[^\s"'<>|:*?]*/g, '<path>');
+  cleaned = cleaned.replace(/[A-Za-z]:\/(?:[^\s"'<>|:*?]+\/)*[^\s"'<>|:*?]*/g, '<path>');
+  cleaned = cleaned.replace(/\\\\[^\s"'<>|:*?]+\\[^\s"'<>|:*?]*/g, '<path>');
+  // Remove caminhos absolutos Unix comuns (evita alterar rotas /api/...)
+  cleaned = cleaned.replace(/(^|[\s("'])\/(?:Users|home|var|tmp|etc|opt|usr|root|data|app|mnt|media|storage|data\/user)(?:\/[^\s"'<>)]*)*/g, '$1<path>');
+  if (cleaned.length > 240) {
+    cleaned = cleaned.slice(0, 237) + '...';
+  }
+  return cleaned || fallback;
+}
