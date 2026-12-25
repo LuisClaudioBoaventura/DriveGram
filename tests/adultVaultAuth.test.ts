@@ -230,4 +230,18 @@ describe('integration: embedded server security & Red Locker auth', () => {
     const badHash = await httpRequest('GET', '/api/covers/hash/invalid-name.jpg');
     assert.equal(badHash.status, 400);
   });
+
+  it('validates required parameters on /api/youtube routes', async () => {
+    const parseMissing = await httpRequest('POST', '/api/youtube/parse', {
+      headers: { 'Content-Type': 'application/json' },
+      body: {}
+    });
+    assert.equal(parseMissing.status, 400);
+
+    const saveInvalid = await httpRequest('POST', '/api/youtube/save-to-telegram', {
+      headers: { 'Content-Type': 'application/json' },
+      body: { videoUrl: 'https://evil.example.com/not-youtube' }
+    });
+    assert.equal(saveInvalid.status, 400);
+  });
 });
