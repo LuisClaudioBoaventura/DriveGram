@@ -38,15 +38,26 @@ import {
   getOrEstimateAudioDurationString,
   parseDurationStringToSeconds
 } from '../src/utils/audioDurationUtils.js';
+import {
+  externalizeCoversInData,
+  collectReferencedCoverFiles,
+  getMissingLocalCoverFiles,
+  getCoversStats,
+  pruneOrphanCovers as pruneOrphanCoversOnDisk,
+} from './coversStore.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DATA_DIR = process.env.DRIVEGRAM_DATA_DIR || process.env.DATA_DIR || path.join(__dirname, '..', 'data');
+export const UPLOADS_DIR_DB = process.env.DRIVEGRAM_UPLOADS_DIR || process.env.UPLOADS_DIR || path.join(__dirname, '..', 'uploads');
 const DB_FILE = path.join(DATA_DIR, 'drivegram_data.json');
 
-// Ensure data directory exists
+// Ensure data and uploads directories exist
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+if (!fs.existsSync(UPLOADS_DIR_DB)) {
+  fs.mkdirSync(UPLOADS_DIR_DB, { recursive: true });
 }
 
 export interface DatabaseSchema {
@@ -83,6 +94,8 @@ export interface DatabaseSchema {
     telegramSession?: string;
     lastSyncDate?: string;
     lastMetadataMessageId?: number;
+    lastCoversMessageId?: number;
+    lastCoversHash?: string;
     metadataRetentionCount?: number;
     deletedFileIds?: string[];
     deletedRecipeIds?: string[];
@@ -828,6 +841,12 @@ class Database {
   private save(data: DatabaseSchema, triggerAutoBackup: boolean = true) {
     const tempFile = `${DB_FILE}.${process.pid}.${Date.now()}-${Math.random().toString(36).slice(2, 6)}.tmp`;
     try {
+      // Externaliza capas data:image/* para uploads/covers/h_<sha1>.<ext> automaticamente (deduplicado)
+      const extRes = externalizeCoversInData(data, UPLOADS_DIR_DB);
+      if (extRes.changed) {
+        console.log(`[DriveGram Covers Store] Externalizadas ${extRes.convertedCount} capa(s) (${extRes.uniqueNewFiles} nova(s), ${(extRes.bytesSavedInJson / (1024 * 1024)).toFixed(2)} MB economizados no JSON).`);
+      }
+
       // Serialização compacta sem indentação excessiva para evitar estouro de heap no Node
       const jsonString = JSON.stringify(data);
       fs.writeFileSync(tempFile, jsonString, 'utf-8');
@@ -5874,6 +5893,54 @@ class Database {
   public updateSettings(settings: Partial<DatabaseSchema['settings']>) {
     this.data.settings = { ...this.data.settings, ...settings };
     this.save(this.data, false);
+  }
+
+  public getReferencedCoverFiles(): Set<string> {
+    return collectReferencedCoverFiles(this.data);
+  }
+
+  public getMissingLocalCoverFiles(): string[] {
+    return getMissingLocalCoverFiles(UPLOADS_DIR_DB, collectReferencedCoverFiles(this.data));
+  }
+
+  public getCoversStats() {
+    return getCoversStats(UPLOADS_DIR_DB, this.data);
+  }
+
+  public pruneOrphanCovers(graceMs: number = 24 * 60 * 60 * 1000): number {
+    return pruneOrphanCoversOnDisk(UPLOADS_DIR_DB, collectReferencedCoverFiles(this.data), graceMs);
+  }
+
+  public migrateCoversToHashStore(createBackup: boolean = true): {
+    beforeBytes: number;
+    afterBytes: number;
+    convertedCount: number;
+    uniqueNewFiles: number;
+    backupPath?: string;
+  } {
+    const beforeBytes = fs.existsSync(DB_FILE) ? fs.statSync(DB_FILE).size : 0;
+    const preStats = getCoversStats(UPLOADS_DIR_DB, this.data);
+    let backupPath: string | undefined;
+
+    if (createBackup && preStats.remainingDataUrlCount > 0 && fs.existsSync(DB_FILE)) {
+      const backupDir = path.join(DATA_DIR, 'backups');
+      if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
+      backupPath = path.join(backupDir, `pre_covers_zip_${Date.now()}.json`);
+      fs.copyFileSync(DB_FILE, backupPath);
+    }
+
+    const res = externalizeCoversInData(this.data, UPLOADS_DIR_DB);
+    if (res.changed) {
+      this.save(this.data, true);
+    }
+    const afterBytes = fs.existsSync(DB_FILE) ? fs.statSync(DB_FILE).size : 0;
+    return {
+      beforeBytes,
+      afterBytes,
+      convertedCount: res.convertedCount,
+      uniqueNewFiles: res.uniqueNewFiles,
+      backupPath,
+    };
   }
 }
 

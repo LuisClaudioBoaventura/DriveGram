@@ -28,6 +28,12 @@ import { db, fixUtf8Encoding } from './database.js';
 import { telegramService, telegramEvents } from './telegram.js';
 import { castService } from './cast.js';
 import { comicService } from './comicService.js';
+import {
+  resolveHashCoverDiskPath,
+  getMimeForCoverExt,
+  persistBufferToHash,
+  HASH_COVER_URL_PREFIX
+} from './coversStore.js';
 import { parseYouTubeUrl, extractYouTubeVideoId, fetchVideoDurationFromWatchPage } from './youtube-parser.js';
 import {
   getSafeFilePath,
@@ -195,7 +201,7 @@ app.get(['/api/health', '/api/status'], (_req, res) => {
     status: 'ok',
     uptime: Math.round(process.uptime()),
     timestamp: Date.now(),
-    version: '1.31.5',
+    version: '1.32.0',
     uploadsDir: UPLOADS_DIR,
     isEmbedded: Boolean(process.env.DRIVEGRAM_EMBEDDED)
   });
@@ -1561,6 +1567,61 @@ app.get('/api/covers/telegram/:messageId', async (req, res) => {
     console.error('Error serving Telegram cover:', e);
     res.status(500).json({ error: 'Erro ao carregar capa do Telegram' });
   }
+});
+
+app.get('/api/covers/hash/:fileName', (req, res) => {
+  try {
+    const filePath = resolveHashCoverDiskPath(UPLOADS_DIR, req.params.fileName);
+    if (fs.existsSync(filePath)) {
+      const hashTag = req.params.fileName.split('.')[0];
+      if (req.headers['if-none-match'] === `"${hashTag}"`) {
+        return res.status(304).end();
+      }
+      res.setHeader('Content-Type', getMimeForCoverExt(req.params.fileName));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('ETag', `"${hashTag}"`);
+      const stream = fs.createReadStream(filePath);
+      res.on('close', () => { if (!stream.destroyed) stream.destroy(); });
+      stream.on('error', () => { if (!res.headersSent) res.status(404).end(); });
+      return stream.pipe(res);
+    }
+
+    // Dispara restauração em background do pacote único #drivegram_covers_sync (single-flight)
+    if (telegramService.getAuthState().isConnected) {
+      telegramService.restoreCoversZipFromTelegram().catch(() => {});
+    }
+    return res.status(404).json({ error: 'Capa não encontrada no cache local (restauração acionada se conectado).' });
+  } catch {
+    return res.status(400).json({ error: 'Identificador de capa inválido' });
+  }
+});
+
+app.get('/api/covers/stats', (_req, res) => {
+  res.json(db.getCoversStats());
+});
+
+app.post('/api/covers/migrate', async (_req, res) => {
+  try {
+    const result = db.migrateCoversToHashStore(true);
+    res.json({
+      success: true,
+      ...result,
+      stats: db.getCoversStats(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Erro ao migrar capas' });
+  }
+});
+
+app.post('/api/covers/sync', async (req, res) => {
+  const result = await telegramService.syncCoversZipToTelegram({ force: Boolean(req.body?.force) });
+  res.status(result.success ? 200 : 502).json(result);
+});
+
+app.post('/api/covers/restore', async (req, res) => {
+  const result = await telegramService.restoreCoversZipFromTelegram({ force: Boolean(req.body?.force) });
+  res.status(result.success ? 200 : 502).json(result);
 });
 
 app.get('/api/covers/local/:fileName', (req, res) => {
@@ -3597,13 +3658,15 @@ async function convertImageUrlToBase64(url?: string, timeoutMs = 8000): Promise<
       return trimmed;
     }
 
-    const base64Data = `data:${mime};base64,${buffer.toString('base64')}`;
+    // Grava diretamente no store deduplicado por SHA-1 (Opção 3: zero Base64 no JSON)
+    const persisted = persistBufferToHash(UPLOADS_DIR, buffer, mime);
+    const resultRef = persisted ? persisted.url : `data:${mime};base64,${buffer.toString('base64')}`;
     if (imageBase64Cache.size >= MAX_IMAGE_BASE64_CACHE_ENTRIES) {
       const oldestKey = imageBase64Cache.keys().next().value;
       if (oldestKey !== undefined) imageBase64Cache.delete(oldestKey);
     }
-    imageBase64Cache.set(trimmed, base64Data);
-    return base64Data;
+    imageBase64Cache.set(trimmed, resultRef);
+    return resultRef;
   } catch (err: any) {
     return trimmed;
   } finally {
@@ -3626,7 +3689,7 @@ async function convertEpisodeCoversToBase64(episodes: any[], defaultCoverUrl?: s
     // Se o episódio tiver uma capa individual específica DIFERENTE da capa do show
     if (ep.coverImage && ep.coverImage !== defaultCoverUrl && individualConvertedCount < maxIndividualCovers) {
       const base64 = await convertImageUrlToBase64(ep.coverImage);
-      if (base64 && base64.startsWith('data:image')) {
+      if (base64 && (base64.startsWith('data:image') || base64.startsWith(HASH_COVER_URL_PREFIX))) {
         individualConvertedCount++;
         result.push({ ...ep, coverImage: base64 });
         continue;

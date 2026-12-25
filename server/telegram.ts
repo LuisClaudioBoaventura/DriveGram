@@ -10,7 +10,8 @@ import { StringSession } from 'telegram/sessions/index.js';
 import bigInt from 'big-integer';
 import QRCode from 'qrcode';
 import { TelegramAuthState, DriveGramSyncManifest, SavedAuditItem, SavedAuditResult, FileType, ManifestSyncProgress, ManifestSyncLog, ManifestSyncStatus } from '../src/types/index.js';
-import { db } from './database.js';
+import { db, UPLOADS_DIR_DB } from './database.js';
+import { buildCoversZip, extractCoversZip } from './coversStore.js';
 
 export const telegramEvents = new EventEmitter();
 
@@ -69,6 +70,8 @@ class TelegramService {
   private isInitialSyncCompleted: boolean = false;
   private activeStartupSyncPromise: Promise<{ success: boolean; message: string; details?: any }> | null = null;
   private isSyncingMetadata: boolean = false;
+  private isSyncingCovers: boolean = false;
+  private activeRestoreCoversPromise: Promise<{ success: boolean; extractedCount: number; message: string }> | null = null;
   private hasPendingSyncRequest: boolean = false;
   private lastSentMetadataMessageId: number | null = null;
   private lastUploadedManifestHash: string | null = null;
@@ -709,10 +712,16 @@ class TelegramService {
 
         this.setupRealtimeListener(this.client);
 
-        // Sincronizar metadados ativos com a nuvem do Telegram
-        this.performStartupMetadataSync().catch((e) => {
-          console.warn('[DriveGram] Startup sync error:', e?.message || e);
-        });
+        // Sincronizar metadados ativos com a nuvem do Telegram (e restaurar capas ausentes se houver)
+        this.performStartupMetadataSync()
+          .then(() => {
+            if (db.getMissingLocalCoverFiles().length > 0) {
+              return this.restoreCoversZipFromTelegram();
+            }
+          })
+          .catch((e) => {
+            console.warn('[DriveGram] Startup sync error:', e?.message || e);
+          });
 
         return true;
       }
@@ -801,8 +810,9 @@ class TelegramService {
       });
       this.authClient.setLogLevel('none' as any);
       this.authClient.onError = async (err: any) => {
-        if (err?.message === 'TIMEOUT' || err?.message?.includes('TIMEOUT')) return;
-        console.warn('[DriveGram Telegram QR Auth]', err?.message || err);
+        const msg = err?.message || String(err || '');
+        if (msg === 'TIMEOUT' || msg.includes('TIMEOUT') || msg.includes('AUTH_KEY_UNREGISTERED')) return;
+        console.warn('[DriveGram Telegram QR Auth]', msg);
       };
       await this.authClient.connect();
 
@@ -1431,6 +1441,11 @@ class TelegramService {
         console.warn('[DriveGram Pruning] Erro no auto-pruning em segundo plano:', err?.message || err);
       });
 
+      // Sincroniza pacote único de capas (drivegram_covers.zip) apenas se o hash tiver mudado
+      this.syncCoversZipToTelegram().catch(err => {
+        console.warn('[DriveGram Covers Sync] Erro no sync de capas em segundo plano:', err?.message || err);
+      });
+
       return { success: true, message: 'Metadados sincronizados e salvos com sucesso no seu Telegram (Mensagens Salvas)!', messageId: sent.id };
     } catch (e: any) {
       console.error('Error syncing metadata to Telegram:', e);
@@ -1512,6 +1527,183 @@ class TelegramService {
       console.warn('[DriveGram Pruning] Erro ao limpar mensagens antigas de metadados:', err?.message || err);
       return { success: false, deletedCount: 0, message: err?.message || 'Falha ao limpar mensagens antigas' };
     }
+  }
+
+  // ---------------- COVERS BUNDLE SYNC (#drivegram_covers_sync) ----------------
+  public async findLatestCoversMessage(client: TelegramClient): Promise<any | null> {
+    try {
+      const messages = await client.getMessages('me', {
+        search: '#drivegram_covers_sync',
+        limit: 20,
+      });
+      if (messages && messages.length > 0) {
+        const valid = messages.filter(m => m && m.media && (m.media as any).document);
+        if (valid.length > 0) {
+          return valid.sort((a, b) => b.id - a.id)[0];
+        }
+      }
+    } catch (err: any) {
+      console.warn('[DriveGram Covers Sync] Erro ao buscar #drivegram_covers_sync:', err?.message || err);
+    }
+    return null;
+  }
+
+  public async syncCoversZipToTelegram(options?: { force?: boolean }): Promise<{
+    success: boolean;
+    message: string;
+    skipped?: boolean;
+    messageId?: number;
+    fileCount?: number;
+    zipSizeBytes?: number;
+  }> {
+    const force = Boolean(options?.force);
+    if (this.isSyncingCovers) {
+      return { success: true, skipped: true, message: 'Sincronização de capas já em andamento.' };
+    }
+
+    const client = await this.ensureClient();
+    if (!client || !this.authState.isConnected) {
+      return { success: false, message: 'Telegram não conectado para sincronizar capas.' };
+    }
+
+    this.isSyncingCovers = true;
+    const tempZipPath = path.join(DATA_DIR, `drivegram_covers_${process.pid}.zip`);
+    try {
+      const referenced = db.getReferencedCoverFiles();
+      if (referenced.size === 0) {
+        return { success: true, skipped: true, fileCount: 0, message: 'Nenhuma capa hash referenciada para sincronizar.' };
+      }
+
+      const bundle = await buildCoversZip(UPLOADS_DIR_DB, tempZipPath, referenced);
+      if (bundle.fileCount === 0) {
+        return { success: true, skipped: true, fileCount: 0, message: 'Nenhuma capa local disponível para empacotar.' };
+      }
+
+      const currentSettings = db.getData().settings;
+      if (!force && currentSettings.lastCoversHash === bundle.manifestHash && currentSettings.lastCoversMessageId) {
+        return {
+          success: true,
+          skipped: true,
+          messageId: currentSettings.lastCoversMessageId,
+          fileCount: bundle.fileCount,
+          zipSizeBytes: bundle.zipSizeBytes,
+          message: 'Pacote drivegram_covers.zip já está atualizado no Telegram.',
+        };
+      }
+
+      const caption = `🖼️ #drivegram_covers_sync\n📅 Atualizado em: ${new Date().toLocaleString('pt-BR')}\nCapas: ${bundle.fileCount} | Tamanho: ${formatBytes(bundle.zipSizeBytes)} | Hash: ${bundle.manifestHash.slice(0, 12)}`;
+      console.log(`[DriveGram Covers Sync] Enviando drivegram_covers.zip (${bundle.fileCount} capas • ${formatBytes(bundle.zipSizeBytes)})...`);
+
+      const workers = bundle.zipSizeBytes > 512 * 1024
+        ? await this.ensureUploadSenderPool(client, 8)
+        : 1;
+
+      const sent = await client.sendFile('me', {
+        file: tempZipPath,
+        caption,
+        workers,
+      });
+
+      db.updateSettings({
+        lastCoversMessageId: sent.id,
+        lastCoversHash: bundle.manifestHash,
+      });
+
+      this.pruneOldCoversMessages().catch(err => {
+        console.warn('[DriveGram Covers Pruning] Erro:', err?.message || err);
+      });
+
+      console.log(`[DriveGram Covers Sync] ✅ Pacote de capas salvo nas Mensagens Salvas (Msg ID: ${sent.id}).`);
+      return {
+        success: true,
+        messageId: sent.id,
+        fileCount: bundle.fileCount,
+        zipSizeBytes: bundle.zipSizeBytes,
+        message: `Pacote drivegram_covers.zip (${bundle.fileCount} capas • ${formatBytes(bundle.zipSizeBytes)}) salvo no Telegram!`,
+      };
+    } catch (err: any) {
+      console.error('[DriveGram Covers Sync] Erro ao enviar pacote de capas:', err?.message || err);
+      return { success: false, message: err?.message || 'Erro ao sincronizar pacote de capas.' };
+    } finally {
+      this.isSyncingCovers = false;
+      this.scheduleUploadPoolRelease(60 * 1000);
+      try {
+        if (fs.existsSync(tempZipPath)) fs.unlinkSync(tempZipPath);
+      } catch {}
+    }
+  }
+
+  public async restoreCoversZipFromTelegram(options?: { force?: boolean }): Promise<{
+    success: boolean;
+    extractedCount: number;
+    skippedCount?: number;
+    rejectedCount?: number;
+    message: string;
+  }> {
+    if (this.activeRestoreCoversPromise) {
+      return this.activeRestoreCoversPromise;
+    }
+
+    this.activeRestoreCoversPromise = (async () => {
+      const client = await this.ensureClient();
+      if (!client || !this.authState.isConnected) {
+        return { success: false, extractedCount: 0, message: 'Telegram não conectado.' };
+      }
+
+      const missing = db.getMissingLocalCoverFiles();
+      if (!options?.force && missing.length === 0) {
+        return { success: true, extractedCount: 0, message: 'Todas as capas já estão disponíveis localmente.' };
+      }
+
+      const latestMsg = await this.findLatestCoversMessage(client);
+      if (!latestMsg) {
+        return { success: false, extractedCount: 0, message: 'Nenhum pacote #drivegram_covers_sync encontrado nas Mensagens Salvas.' };
+      }
+
+      const tempZipPath = path.join(DATA_DIR, `drivegram_covers_restore_${process.pid}_${Date.now()}.zip`);
+      try {
+        console.log(`[DriveGram Covers Restore] Baixando drivegram_covers.zip (Msg ID: ${latestMsg.id})...`);
+        await this.downloadMediaByMessageId(latestMsg.id, tempZipPath);
+        const extracted = await extractCoversZip(UPLOADS_DIR_DB, tempZipPath);
+        console.log(`[DriveGram Covers Restore] ✅ Extraídas ${extracted.extractedCount} capa(s) (${extracted.skippedCount} já existiam, ${extracted.rejectedCount} rejeitadas).`);
+        return {
+          success: true,
+          ...extracted,
+          message: `Restauradas ${extracted.extractedCount} capa(s) do Telegram!`,
+        };
+      } catch (err: any) {
+        console.error('[DriveGram Covers Restore] Erro ao restaurar capas:', err?.message || err);
+        return { success: false, extractedCount: 0, message: err?.message || 'Erro ao restaurar pacote de capas.' };
+      } finally {
+        try {
+          if (fs.existsSync(tempZipPath)) fs.unlinkSync(tempZipPath);
+        } catch {}
+      }
+    })().finally(() => {
+      this.activeRestoreCoversPromise = null;
+    });
+
+    return this.activeRestoreCoversPromise;
+  }
+
+  public async pruneOldCoversMessages(keepCount?: number): Promise<number> {
+    const client = await this.ensureClient();
+    if (!client || !this.authState.isConnected) return 0;
+
+    const maxKeep = Math.max(1, keepCount ?? db.getMetadataRetentionCount() ?? 1);
+    const messages = await client.getMessages('me', {
+      search: '#drivegram_covers_sync',
+      limit: 50,
+    });
+    if (!messages || messages.length <= maxKeep) return 0;
+
+    const sorted = [...messages].sort((a, b) => b.id - a.id);
+    const toDelete = sorted.slice(maxKeep).map(m => m.id);
+    if (toDelete.length > 0) {
+      await client.deleteMessages('me', toDelete, { revoke: true });
+      console.log(`[DriveGram Covers Pruning] ${toDelete.length} pacote(s) antigo(s) de capas removido(s).`);
+    }
+    return toDelete.length;
   }
 
   /**
