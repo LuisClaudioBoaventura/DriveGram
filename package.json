@@ -1,13 +1,13 @@
 {
   "name": "drivegram",
-  "version": "1.31.4",
+  "version": "1.32.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "server": "tsx watch server/index.ts",
+    "server": "node --max-old-space-size=4096 ./node_modules/tsx/dist/cli.mjs watch server/index.ts",
     "start": "concurrently \"npm run server\" \"npm run dev\"",
     "ensure:desktop-node": "node scripts/ensure-desktop-node.js",
     "package:embedded": "node scripts/build-embedded-server.js",
@@ -24,6 +24,7 @@
     "clean": "npm run clean:desktop && npm run clean:android",
     "test:smoke": "node scripts/test-server-smoke.js",
     "qa": "npm run build && npm run package:embedded && npm run test:smoke",
+    "covers:compress": "node scripts/compress-covers.js",
     "release:android": "gh workflow run release-android.yml"
   },
   "dependencies": {

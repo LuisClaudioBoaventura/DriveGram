@@ -179,11 +179,27 @@ function isUsableFormat(f: any): boolean {
   );
 }
 
+function isAllowedYouTubeMediaUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'googlevideo.com' ||
+      host.endsWith('.googlevideo.com') ||
+      host === 'youtube.com' ||
+      host.endsWith('.youtube.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function tryDecipherFormatUrl(format: any, player: any): Promise<string | null> {
   if (!isUsableFormat(format)) return null;
   try {
     const deciphered = await format.decipher(player);
-    if (deciphered && /^https?:\/\//i.test(deciphered)) {
+    if (deciphered && isAllowedYouTubeMediaUrl(deciphered)) {
       const cpn = Utils.generateRandomString(16);
       const separator = deciphered.includes('?') ? '&' : '?';
       return deciphered.includes('cpn=') ? deciphered : `${deciphered}${separator}cpn=${cpn}`;
@@ -226,24 +242,34 @@ async function downloadDirectUrlToFile(
   expectedBytes: number,
   onChunkProgress?: (downloaded: number, total: number) => void
 ): Promise<number> {
-  const res = await fetch(url, {
-    method: 'GET',
-    headers: Constants.STREAM_HEADERS,
-    redirect: 'follow',
-  });
-  if (!res.ok || !res.body) {
-    try {
-      await res.body?.cancel();
-    } catch {}
-    throw new Error(`HTTP ${res.status}`);
+  if (!isAllowedYouTubeMediaUrl(url)) {
+    throw new Error('Host de mídia não permitido');
   }
-  const contentLength = Number(res.headers.get('content-length')) || expectedBytes || 0;
-  return await writeWebStreamToFile(
-    res.body as unknown as ReadableStream<Uint8Array>,
-    destPath,
-    contentLength,
-    onChunkProgress
-  );
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30 * 60 * 1000);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: Constants.STREAM_HEADERS,
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    if (!res.ok || !res.body) {
+      try {
+        await res.body?.cancel();
+      } catch {}
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const contentLength = Number(res.headers.get('content-length')) || expectedBytes || 0;
+    return await writeWebStreamToFile(
+      res.body as unknown as ReadableStream<Uint8Array>,
+      destPath,
+      contentLength,
+      onChunkProgress
+    );
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 /**
@@ -270,13 +296,14 @@ async function downloadUrlToFileParallel(
   }
 
   const fh = await fs.promises.open(destPath, 'w');
+  const poolAbort = new AbortController();
   let downloaded = 0;
   let nextIdx = 0;
 
   try {
     const workerCount = Math.min(concurrency, ranges.length);
     const workers = Array.from({ length: workerCount }, async () => {
-      while (true) {
+      while (!poolAbort.signal.aborted) {
         const idx = nextIdx++;
         if (idx >= ranges.length) break;
         const { start, end } = ranges[idx];
@@ -284,10 +311,13 @@ async function downloadUrlToFileParallel(
 
         let lastErr: any = null;
         for (let attempt = 0; attempt < 3; attempt++) {
+          if (poolAbort.signal.aborted) break;
           if (attempt > 0) {
             await new Promise((r) => setTimeout(r, 400 * attempt));
           }
           const controller = new AbortController();
+          const onPoolAbort = () => controller.abort();
+          poolAbort.signal.addEventListener('abort', onPoolAbort, { once: true });
           const timeoutId = setTimeout(() => controller.abort(), 30000);
           try {
             const sep = url.includes('?') ? '&' : '?';
@@ -301,6 +331,7 @@ async function downloadUrlToFileParallel(
             clearTimeout(timeoutId);
 
             if (!res.ok) {
+              try { await res.body?.cancel(); } catch {}
               throw new Error(`HTTP ${res.status}`);
             }
 
@@ -310,10 +341,11 @@ async function downloadUrlToFileParallel(
               throw new Error('Empty chunk received');
             }
             // Write exact expected bytes at offset (protect against server ignoring range and returning full body)
-            if (idx === 0 && buf.length > expectedLen * 1.5 && ranges.length > 1) {
+            if (buf.length > expectedLen * 1.5 && ranges.length > 1) {
               throw new Error('Server ignored range parameter');
             }
 
+            if (poolAbort.signal.aborted) break;
             await fh.write(buf, 0, buf.length, start);
             downloaded += buf.length;
             onDeltaBytes?.(buf.length, downloaded);
@@ -326,16 +358,21 @@ async function downloadUrlToFileParallel(
             if (err?.message === 'HTTP 403' || err?.message === 'HTTP 404') {
               break;
             }
+          } finally {
+            poolAbort.signal.removeEventListener('abort', onPoolAbort);
           }
         }
 
-        if (lastErr) {
+        if (lastErr && !poolAbort.signal.aborted) {
+          poolAbort.abort();
           throw lastErr;
         }
       }
     });
 
-    await Promise.all(workers);
+    const results = await Promise.allSettled(workers);
+    const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (failed) throw failed.reason;
     return downloaded;
   } finally {
     await fh.close().catch(() => {});

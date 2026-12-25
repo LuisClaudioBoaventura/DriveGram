@@ -21,7 +21,12 @@ const PRESET_SECURITY_QUESTIONS = [
   'Personalizada (escrever minha própria pergunta)'
 ];
 
-export const AdultVaultLockModal: React.FC<AdultVaultLockModalProps> = ({
+export const AdultVaultLockModal: React.FC<AdultVaultLockModalProps> = (props) => {
+  if (!props.isOpen) return null;
+  return <AdultVaultLockModalInner {...props} />;
+};
+
+const AdultVaultLockModalInner: React.FC<AdultVaultLockModalProps> = ({
   isOpen,
   onClose,
   isConfigured,
@@ -31,7 +36,6 @@ export const AdultVaultLockModal: React.FC<AdultVaultLockModalProps> = ({
   onSetupVault,
   onRecoverPassword
 }) => {
-  if (!isOpen) return null;
 
   const [mode, setMode] = useState<'unlock' | 'setup' | 'recover'>(isConfigured ? 'unlock' : 'setup');
   const [password, setPassword] = useState('');

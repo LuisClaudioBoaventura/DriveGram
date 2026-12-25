@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { SeriesShow, SeriesEpisode } from '../types/index.js';
 import { MarqueeTitle } from './MarqueeTitle.js';
-import { isTauriPlatform } from '../utils/mobileBridge.js';
+import { isTauriPlatform, resolveApiUrl } from '../utils/mobileBridge.js';
 
 interface FloatingYouTubePlaylistPlayerProps {
   series: SeriesShow;
@@ -60,9 +60,13 @@ export const FloatingYouTubePlaylistPlayer: React.FC<FloatingYouTubePlaylistPlay
   }, []);
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
   const queueActiveRef = useRef<HTMLButtonElement>(null);
   const pipWindowRef = useRef<Window | null>(null);
   const pipContainerRef = useRef<HTMLDivElement>(null);
+
+  const isLocalFile = Boolean(activeEpisode.fileId);
+  const localStreamUrl = isLocalFile ? resolveApiUrl(`/api/stream/${activeEpisode.fileId}`) : null;
 
   // Extract YouTube ID helper for clean embed
   const getYouTubeVideoId = (ep: SeriesEpisode): string | null => {
@@ -75,9 +79,11 @@ export const FloatingYouTubePlaylistPlayer: React.FC<FloatingYouTubePlaylistPlay
   const embedOrigin = typeof window !== 'undefined' ? encodeURIComponent(window.location.origin) : '';
   const ytEmbedUrl = ytVideoId
     ? `https://www.youtube.com/embed/${ytVideoId}?autoplay=1&enablejsapi=1&origin=${embedOrigin}`
-    : activeEpisode.embedUrl?.includes('?')
-    ? `${activeEpisode.embedUrl}&autoplay=1&enablejsapi=1&origin=${embedOrigin}`
-    : `${activeEpisode.embedUrl}?autoplay=1&enablejsapi=1&origin=${embedOrigin}`;
+    : activeEpisode.embedUrl
+    ? activeEpisode.embedUrl.includes('?')
+      ? `${activeEpisode.embedUrl}&autoplay=1&enablejsapi=1&origin=${embedOrigin}`
+      : `${activeEpisode.embedUrl}?autoplay=1&enablejsapi=1&origin=${embedOrigin}`
+    : null;
 
   // Current episode index in playlist
   const currentIndex = allEpisodes.findIndex(e => e.id === activeEpisode.id);
@@ -128,8 +134,18 @@ export const FloatingYouTubePlaylistPlayer: React.FC<FloatingYouTubePlaylistPlay
     }
   }, [getPreviousEpisode, onSelectEpisode]);
 
-  // YouTube postMessage controls
+  // Toggle play/pause for both native video (Telegram/Drive) and YouTube iframe
   const handleTogglePlay = () => {
+    if (isLocalFile && videoRef.current) {
+      if (videoRef.current.paused) {
+        videoRef.current.play().catch(() => {});
+        setIsPlaying(true);
+      } else {
+        videoRef.current.pause();
+        setIsPlaying(false);
+      }
+      return;
+    }
     const nextState = !isPlaying;
     setIsPlaying(nextState);
     try {
@@ -139,7 +155,7 @@ export const FloatingYouTubePlaylistPlayer: React.FC<FloatingYouTubePlaylistPlay
           func: nextState ? 'playVideo' : 'pauseVideo',
           args: []
         }),
-        '*'
+        'https://www.youtube.com'
       );
     } catch (e) {}
   };
@@ -179,6 +195,15 @@ export const FloatingYouTubePlaylistPlayer: React.FC<FloatingYouTubePlaylistPlay
   // YouTube IFrame Player message listener for autoplay & state change
   useEffect(() => {
     const handleWindowMessage = (event: MessageEvent) => {
+      if (
+        event.origin !== 'https://www.youtube.com' &&
+        event.origin !== 'https://www.youtube-nocookie.com'
+      ) {
+        return;
+      }
+      if (iframeRef.current && event.source !== iframeRef.current.contentWindow) {
+        return;
+      }
       try {
         let data = event.data;
         if (typeof data === 'string') {
@@ -226,7 +251,7 @@ export const FloatingYouTubePlaylistPlayer: React.FC<FloatingYouTubePlaylistPlay
       try {
         iframeRef.current?.contentWindow?.postMessage(
           JSON.stringify({ event: 'listening', id: activeEpisode?.id || 'yt-pip-player' }),
-          '*'
+          'https://www.youtube.com'
         );
       } catch (e) {}
     };
@@ -433,10 +458,23 @@ export const FloatingYouTubePlaylistPlayer: React.FC<FloatingYouTubePlaylistPlay
           </div>
         </div>
 
-        {/* ================= YOUTUBE VIDEO CONTAINER ================= */}
+        {/* ================= VIDEO CONTAINER (TELEGRAM / YOUTUBE) ================= */}
         {!isCollapsed && (
           <div className="relative w-full aspect-video bg-black flex items-center justify-center shrink-0 border-b border-gray-800/80 group">
-            {ytEmbedUrl ? (
+            {isLocalFile && localStreamUrl ? (
+              <video
+                ref={videoRef}
+                key={activeEpisode.id}
+                src={localStreamUrl}
+                controls
+                autoPlay
+                playsInline
+                className="w-full h-full object-contain bg-black"
+                onPlay={() => setIsPlaying(true)}
+                onPause={() => setIsPlaying(false)}
+                onEnded={handleEpisodeEnded}
+              />
+            ) : ytEmbedUrl ? (
               <iframe
                 ref={iframeRef}
                 key={activeEpisode.id}
@@ -450,7 +488,7 @@ export const FloatingYouTubePlaylistPlayer: React.FC<FloatingYouTubePlaylistPlay
                   try {
                     iframeRef.current?.contentWindow?.postMessage(
                       JSON.stringify({ event: 'listening', id: 'yt-pip-player' }),
-                      '*'
+                      'https://www.youtube.com'
                     );
                   } catch (e) {}
                 }}

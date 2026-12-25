@@ -1,7 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { isTauriPlatform, resolveApiUrl } from './mobileBridge.js';
 
-export const CURRENT_APP_VERSION = '1.31.4';
+export const CURRENT_APP_VERSION = '1.32.0';
 export const GITHUB_REPO = 'LuisClaudioBoaventura/DriveGram';
 
 export interface UpdateInfo {
@@ -223,24 +223,52 @@ export async function installTauriDesktopUpdate(
 }
 
 
+const OFFICIAL_RELEASE_PREFIX = `https://github.com/${GITHUB_REPO}/releases/download/`;
+
+function isSafeOfficialReleaseUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.hostname.toLowerCase() === 'github.com' &&
+      parsed.href.startsWith(OFFICIAL_RELEASE_PREFIX)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Starts APK download and prompts installation on Android
  */
 export function installAndroidUpdate(apkUrl: string, versionName: string): void {
+  if (!isSafeOfficialReleaseUrl(apkUrl)) {
+    console.error('[Updater] Blocked untrusted Android APK update URL:', apkUrl);
+    return;
+  }
   if (typeof window !== 'undefined' && (window as any).DriveGramAndroidBridge?.downloadAndInstallApk) {
     (window as any).DriveGramAndroidBridge.downloadAndInstallApk(apkUrl, versionName);
     return;
   }
 
   // Fallback: open direct APK link in browser
-  window.open(apkUrl, '_system');
+  window.open(apkUrl, '_system', 'noopener,noreferrer');
 }
 
 /**
  * Opens a URL in the user's default browser safely across Desktop (Tauri), Mobile (Android), and Web.
  */
 export async function openExternalUrl(url: string): Promise<void> {
-  if (!url) return;
+  if (!url || !isSafeHttpUrl(url)) return;
 
   // 1. Try Tauri native command if available
   if (isTauriPlatform()) {
@@ -281,6 +309,9 @@ export async function triggerBackendDesktopUpdate(
   version: string,
   onProgress?: (progress: number) => void
 ): Promise<void> {
+  if (!isSafeOfficialReleaseUrl(downloadUrl)) {
+    throw new Error('URL de atualização não autorizada (use apenas releases oficiais do GitHub DriveGram).');
+  }
   const startRes = await fetch(resolveApiUrl('/api/system/download-and-run-update'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

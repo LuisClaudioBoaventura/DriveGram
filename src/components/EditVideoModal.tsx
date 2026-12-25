@@ -47,7 +47,12 @@ const PRESET_COVERS = [
   'https://images.unsplash.com/photo-1517604931442-7e0c8ed2963c?w=800&auto=format&fit=crop&q=60'
 ];
 
-export const EditVideoModal: React.FC<EditVideoModalProps> = ({
+export const EditVideoModal: React.FC<EditVideoModalProps> = (props) => {
+  if (!props.isOpen || !props.video) return null;
+  return <EditVideoModalInner {...props} video={props.video} />;
+};
+
+const EditVideoModalInner: React.FC<EditVideoModalProps & { video: NonNullable<EditVideoModalProps['video']> }> = ({
   isOpen,
   onClose,
   video,
@@ -58,7 +63,6 @@ export const EditVideoModal: React.FC<EditVideoModalProps> = ({
   onSave,
   onAddCategory
 }) => {
-  if (!isOpen || !video) return null;
 
   const [title, setTitle] = useState(video.title);
   const [titlePt, setTitlePt] = useState(video.titlePt || '');

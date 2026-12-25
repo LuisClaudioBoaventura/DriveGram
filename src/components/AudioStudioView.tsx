@@ -506,27 +506,30 @@ export const AudioStudioView: React.FC<AudioStudioViewProps> = ({
     }
   }, [activeTrack?.id]);
 
-  // Sleep timer interval
+  // Sleep timer interval (stable interval, only restarts when timer turns on/off)
+  const sleepCallbackRef = useRef({ onTogglePlayProp, isPlaying });
+  sleepCallbackRef.current = { onTogglePlayProp, isPlaying };
+  const isSleepTimerActive = sleepTimerRemainingSeconds !== null && sleepTimerRemainingSeconds > 0;
+
   useEffect(() => {
-    let interval: any;
-    if (sleepTimerRemainingSeconds !== null && sleepTimerRemainingSeconds > 0) {
-      interval = setInterval(() => {
-        setSleepTimerRemainingSeconds(prev => {
-          if (prev && prev <= 1) {
-            if (onTogglePlayProp && isPlaying) {
-              onTogglePlayProp();
-            } else if (audioRef.current) {
-              audioRef.current.pause();
-              setLocalIsPlaying(false);
-            }
-            return null;
+    if (!isSleepTimerActive) return;
+    const interval = setInterval(() => {
+      setSleepTimerRemainingSeconds(prev => {
+        if (prev && prev <= 1) {
+          const { onTogglePlayProp: toggle, isPlaying: playing } = sleepCallbackRef.current;
+          if (toggle && playing) {
+            toggle();
+          } else if (audioRef.current) {
+            audioRef.current.pause();
+            setLocalIsPlaying(false);
           }
-          return prev ? prev - 1 : null;
-        });
-      }, 1000);
-    }
+          return null;
+        }
+        return prev ? prev - 1 : null;
+      });
+    }, 1000);
     return () => clearInterval(interval);
-  }, [sleepTimerRemainingSeconds, isPlaying, onTogglePlayProp]);
+  }, [isSleepTimerActive]);
 
   const handleSetSleepTimer = (minutes: number) => {
     if (minutes === 0) {

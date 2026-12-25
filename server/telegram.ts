@@ -10,7 +10,8 @@ import { StringSession } from 'telegram/sessions/index.js';
 import bigInt from 'big-integer';
 import QRCode from 'qrcode';
 import { TelegramAuthState, DriveGramSyncManifest, SavedAuditItem, SavedAuditResult, FileType, ManifestSyncProgress, ManifestSyncLog, ManifestSyncStatus } from '../src/types/index.js';
-import { db } from './database.js';
+import { db, UPLOADS_DIR_DB } from './database.js';
+import { buildCoversZip, extractCoversZip } from './coversStore.js';
 
 export const telegramEvents = new EventEmitter();
 
@@ -69,6 +70,8 @@ class TelegramService {
   private isInitialSyncCompleted: boolean = false;
   private activeStartupSyncPromise: Promise<{ success: boolean; message: string; details?: any }> | null = null;
   private isSyncingMetadata: boolean = false;
+  private isSyncingCovers: boolean = false;
+  private activeRestoreCoversPromise: Promise<{ success: boolean; extractedCount: number; message: string }> | null = null;
   private hasPendingSyncRequest: boolean = false;
   private lastSentMetadataMessageId: number | null = null;
   private lastUploadedManifestHash: string | null = null;
@@ -79,6 +82,10 @@ class TelegramService {
   private uploadSenderPool: any[] = [];
   private uploadPoolRoundRobin: number = 0;
   private uploadPoolIdleTimer: NodeJS.Timeout | null = null;
+  private ensureClientPromise: Promise<TelegramClient | null> | null = null;
+  private initClientPromise: Promise<boolean> | null = null;
+  private ensurePoolPromise: Promise<number> | null = null;
+  private streamCacheEpoch = new Map<number, number>();
 
   // ---- FileLocation Cache ----
   // Avoids calling getMessages() on every Range HTTP request (a major cause of buffering).
@@ -158,6 +165,7 @@ class TelegramService {
   }
 
   public evictStreamChunkCacheForMessage(messageId: number): void {
+    this.streamCacheEpoch.set(messageId, (this.streamCacheEpoch.get(messageId) || 0) + 1);
     const prefix = `${messageId}:`;
     for (const k of this.streamChunkCache.keys()) {
       if (k.startsWith(prefix)) {
@@ -194,7 +202,9 @@ class TelegramService {
     if (inFlight) return inFlight;
 
     // 3. Initiate new fetch
-    const fetchPromise = (async () => {
+    const epochAtStart = this.streamCacheEpoch.get(messageId) || 0;
+    let fetchPromise: Promise<Buffer | null> | null = null;
+    fetchPromise = (async () => {
       try {
         const req = new Api.upload.GetFile({
           precise: true,
@@ -212,7 +222,10 @@ class TelegramService {
         }
 
         const chunkBuf: Buffer = result.bytes;
-        this.putCachedStreamChunk(key, chunkBuf);
+        // Só grava no cache se não houve evicção durante o download
+        if ((this.streamCacheEpoch.get(messageId) || 0) === epochAtStart) {
+          this.putCachedStreamChunk(key, chunkBuf);
+        }
         return chunkBuf;
       } catch (err: any) {
         if (err.errorMessage === 'FILEREF_UPGRADE_NEEDED' || err.name === 'FileMigrateError') {
@@ -220,7 +233,9 @@ class TelegramService {
         }
         throw err;
       } finally {
-        this.inFlightStreamChunks.delete(key);
+        if (fetchPromise && this.inFlightStreamChunks.get(key) === fetchPromise) {
+          this.inFlightStreamChunks.delete(key);
+        }
       }
     })();
 
@@ -253,13 +268,32 @@ class TelegramService {
       this.apiId = settings.telegramApiId ? parseInt(settings.telegramApiId, 10) : DEFAULT_API_ID;
       this.apiHash = settings.telegramApiHash || DEFAULT_API_HASH;
       this.stringSession = new StringSession(settings.telegramSession);
-      this.initClient().catch(err => {
-        console.warn('Could not auto-restore Telegram session:', err.message);
-      });
+      this.initClientPromise = this.initClient()
+        .catch(err => {
+          console.warn('Could not auto-restore Telegram session:', err.message);
+          return false;
+        })
+        .finally(() => {
+          this.initClientPromise = null;
+        });
     }
   }
 
   public async ensureClient(): Promise<TelegramClient | null> {
+    if (this.ensureClientPromise) {
+      return this.ensureClientPromise;
+    }
+    this.ensureClientPromise = this.ensureClientInternal().finally(() => {
+      this.ensureClientPromise = null;
+    });
+    return this.ensureClientPromise;
+  }
+
+  private async ensureClientInternal(): Promise<TelegramClient | null> {
+    if (this.initClientPromise) {
+      await this.initClientPromise.catch(() => {});
+    }
+
     const settings = db.getData().settings;
     if (!settings.telegramSession) {
       this.authState.isConnected = false;
@@ -273,40 +307,46 @@ class TelegramService {
       return this.client;
     }
 
-
     // If client exists but disconnected, try connecting
-    if (this.client) {
+    const previousClient = this.client;
+    if (previousClient) {
       try {
-        this.patchClientSenders(this.client);
-        await this.client.connect();
-        if (await this.client.isUserAuthorized()) {
+        this.patchClientSenders(previousClient);
+        await previousClient.connect();
+        if (await previousClient.isUserAuthorized()) {
           this.authState.isConnected = true;
-          return this.client;
+          this.setupRealtimeListener(previousClient);
+          return previousClient;
         }
       } catch (err: any) {
         console.warn('[DriveGram Telegram] Existing client reconnect failed, creating fresh instance...', err.message);
       }
     }
 
-    // Recreate client from stored session
+    // Recreate client from stored session (only disconnect previousClient after replacement succeeds)
     try {
       this.apiId = settings.telegramApiId ? parseInt(settings.telegramApiId, 10) : DEFAULT_API_ID;
       this.apiHash = settings.telegramApiHash || DEFAULT_API_HASH;
       this.stringSession = new StringSession(settings.telegramSession);
-      this.client = new TelegramClient(this.stringSession, this.apiId, this.apiHash, {
+      const nextClient = new TelegramClient(this.stringSession, this.apiId, this.apiHash, {
         connectionRetries: 5,
         useWSS: true,
       });
-      this.client.setLogLevel('none' as any);
-      this.client.onError = async (err: any) => {
+      nextClient.setLogLevel('none' as any);
+      nextClient.onError = async (err: any) => {
         if (err?.message === 'TIMEOUT' || err?.message?.includes('TIMEOUT')) return;
         console.warn('[DriveGram Telegram Client]', err?.message || err);
       };
-      this.patchClientSenders(this.client);
-      await this.client.connect();
-      const isAuth = await this.client.isUserAuthorized();
+      this.patchClientSenders(nextClient);
+      await nextClient.connect();
+      const isAuth = await nextClient.isUserAuthorized();
       if (isAuth) {
-        const me = await this.client.getMe() as any;
+        this.client = nextClient;
+        this.isRealtimeListenerActive = false;
+        if (previousClient && previousClient !== nextClient) {
+          previousClient.disconnect().catch(() => {});
+        }
+        const me = await nextClient.getMe() as any;
         this.authState = {
           isConnected: true,
           phone: me.phone,
@@ -318,10 +358,11 @@ class TelegramService {
           totalSavedFiles: db.getAllFiles().length,
           storageUsedBytes: db.getAllFiles().reduce((acc, f) => acc + (f.size || 0), 0)
         };
-        this.setupRealtimeListener(this.client);
-        return this.client;
+        this.setupRealtimeListener(nextClient);
+        return nextClient;
       } else {
         console.warn('[DriveGram Telegram] Session is not authorized.');
+        await nextClient.disconnect().catch(() => {});
         this.authState.isConnected = false;
         return null;
       }
@@ -409,7 +450,7 @@ class TelegramService {
           }
           const timer = setTimeout(() => {
             releaseMap.delete(dcId);
-            const pendingCount = sender?._pendingState?.values?.()?.length || 0;
+            const pendingCount = sender?._pendingState?.size || 0;
             if (this.isUploadingFile || this.inFlightDownloads.size > 0 || pendingCount > 0) {
               scheduleSafeRelease();
               return;
@@ -456,6 +497,16 @@ class TelegramService {
    * para uploads paralelos de múltiplos workers sem sobrecarregar ou bloquear o `_sender` principal.
    */
   private async ensureUploadSenderPool(client: TelegramClient, desiredCount: number): Promise<number> {
+    if (this.ensurePoolPromise) {
+      return this.ensurePoolPromise;
+    }
+    this.ensurePoolPromise = this.ensureUploadSenderPoolInternal(client, desiredCount).finally(() => {
+      this.ensurePoolPromise = null;
+    });
+    return this.ensurePoolPromise;
+  }
+
+  private async ensureUploadSenderPoolInternal(client: TelegramClient, desiredCount: number): Promise<number> {
     if (this.uploadPoolIdleTimer) {
       clearTimeout(this.uploadPoolIdleTimer);
       this.uploadPoolIdleTimer = null;
@@ -466,10 +517,16 @@ class TelegramService {
       return 1;
     }
 
-    // Filtra apenas conexões do pool que continuam ativas
-    this.uploadSenderPool = this.uploadSenderPool.filter(
-      (s) => s && typeof s.isConnected === 'function' && s.isConnected()
-    );
+    // Filtra apenas conexões do pool que continuam ativas e desconecta as mortas
+    const alive: any[] = [];
+    for (const s of this.uploadSenderPool) {
+      if (s && typeof s.isConnected === 'function' && s.isConnected()) {
+        alive.push(s);
+      } else {
+        try { s?.disconnect?.(); } catch (_) {}
+      }
+    }
+    this.uploadSenderPool = alive;
 
     const needed = Math.max(0, desiredCount - this.uploadSenderPool.length);
     if (needed > 0) {
@@ -561,7 +618,6 @@ class TelegramService {
 
   private setupRealtimeListener(client: TelegramClient) {
     if (this.isRealtimeListenerActive) return;
-    this.isRealtimeListenerActive = true;
 
     try {
       client.addEventHandler(async (event: any) => {
@@ -617,6 +673,7 @@ class TelegramService {
         }
       }, new NewMessage({ chats: ['me'] }));
 
+      this.isRealtimeListenerActive = true;
       console.log('[DriveGram Real-Time Push] Escuta de eventos em tempo real ativada nas Mensagens Salvas.');
     } catch (listenerErr: any) {
       console.warn('[DriveGram Real-Time Push] Falha ao registrar escuta de eventos:', listenerErr?.message || listenerErr);
@@ -655,10 +712,16 @@ class TelegramService {
 
         this.setupRealtimeListener(this.client);
 
-        // Sincronizar metadados ativos com a nuvem do Telegram
-        this.performStartupMetadataSync().catch((e) => {
-          console.warn('[DriveGram] Startup sync error:', e?.message || e);
-        });
+        // Sincronizar metadados ativos com a nuvem do Telegram (e restaurar capas ausentes se houver)
+        this.performStartupMetadataSync()
+          .then(() => {
+            if (db.getMissingLocalCoverFiles().length > 0) {
+              return this.restoreCoversZipFromTelegram();
+            }
+          })
+          .catch((e) => {
+            console.warn('[DriveGram] Startup sync error:', e?.message || e);
+          });
 
         return true;
       }
@@ -747,8 +810,9 @@ class TelegramService {
       });
       this.authClient.setLogLevel('none' as any);
       this.authClient.onError = async (err: any) => {
-        if (err?.message === 'TIMEOUT' || err?.message?.includes('TIMEOUT')) return;
-        console.warn('[DriveGram Telegram QR Auth]', err?.message || err);
+        const msg = err?.message || String(err || '');
+        if (msg === 'TIMEOUT' || msg.includes('TIMEOUT') || msg.includes('AUTH_KEY_UNREGISTERED')) return;
+        console.warn('[DriveGram Telegram QR Auth]', msg);
       };
       await this.authClient.connect();
 
@@ -1377,6 +1441,11 @@ class TelegramService {
         console.warn('[DriveGram Pruning] Erro no auto-pruning em segundo plano:', err?.message || err);
       });
 
+      // Sincroniza pacote único de capas (drivegram_covers.zip) apenas se o hash tiver mudado
+      this.syncCoversZipToTelegram().catch(err => {
+        console.warn('[DriveGram Covers Sync] Erro no sync de capas em segundo plano:', err?.message || err);
+      });
+
       return { success: true, message: 'Metadados sincronizados e salvos com sucesso no seu Telegram (Mensagens Salvas)!', messageId: sent.id };
     } catch (e: any) {
       console.error('Error syncing metadata to Telegram:', e);
@@ -1458,6 +1527,183 @@ class TelegramService {
       console.warn('[DriveGram Pruning] Erro ao limpar mensagens antigas de metadados:', err?.message || err);
       return { success: false, deletedCount: 0, message: err?.message || 'Falha ao limpar mensagens antigas' };
     }
+  }
+
+  // ---------------- COVERS BUNDLE SYNC (#drivegram_covers_sync) ----------------
+  public async findLatestCoversMessage(client: TelegramClient): Promise<any | null> {
+    try {
+      const messages = await client.getMessages('me', {
+        search: '#drivegram_covers_sync',
+        limit: 20,
+      });
+      if (messages && messages.length > 0) {
+        const valid = messages.filter(m => m && m.media && (m.media as any).document);
+        if (valid.length > 0) {
+          return valid.sort((a, b) => b.id - a.id)[0];
+        }
+      }
+    } catch (err: any) {
+      console.warn('[DriveGram Covers Sync] Erro ao buscar #drivegram_covers_sync:', err?.message || err);
+    }
+    return null;
+  }
+
+  public async syncCoversZipToTelegram(options?: { force?: boolean }): Promise<{
+    success: boolean;
+    message: string;
+    skipped?: boolean;
+    messageId?: number;
+    fileCount?: number;
+    zipSizeBytes?: number;
+  }> {
+    const force = Boolean(options?.force);
+    if (this.isSyncingCovers) {
+      return { success: true, skipped: true, message: 'Sincronização de capas já em andamento.' };
+    }
+
+    const client = await this.ensureClient();
+    if (!client || !this.authState.isConnected) {
+      return { success: false, message: 'Telegram não conectado para sincronizar capas.' };
+    }
+
+    this.isSyncingCovers = true;
+    const tempZipPath = path.join(DATA_DIR, `drivegram_covers_${process.pid}.zip`);
+    try {
+      const referenced = db.getReferencedCoverFiles();
+      if (referenced.size === 0) {
+        return { success: true, skipped: true, fileCount: 0, message: 'Nenhuma capa hash referenciada para sincronizar.' };
+      }
+
+      const bundle = await buildCoversZip(UPLOADS_DIR_DB, tempZipPath, referenced);
+      if (bundle.fileCount === 0) {
+        return { success: true, skipped: true, fileCount: 0, message: 'Nenhuma capa local disponível para empacotar.' };
+      }
+
+      const currentSettings = db.getData().settings;
+      if (!force && currentSettings.lastCoversHash === bundle.manifestHash && currentSettings.lastCoversMessageId) {
+        return {
+          success: true,
+          skipped: true,
+          messageId: currentSettings.lastCoversMessageId,
+          fileCount: bundle.fileCount,
+          zipSizeBytes: bundle.zipSizeBytes,
+          message: 'Pacote drivegram_covers.zip já está atualizado no Telegram.',
+        };
+      }
+
+      const caption = `🖼️ #drivegram_covers_sync\n📅 Atualizado em: ${new Date().toLocaleString('pt-BR')}\nCapas: ${bundle.fileCount} | Tamanho: ${formatBytes(bundle.zipSizeBytes)} | Hash: ${bundle.manifestHash.slice(0, 12)}`;
+      console.log(`[DriveGram Covers Sync] Enviando drivegram_covers.zip (${bundle.fileCount} capas • ${formatBytes(bundle.zipSizeBytes)})...`);
+
+      const workers = bundle.zipSizeBytes > 512 * 1024
+        ? await this.ensureUploadSenderPool(client, 8)
+        : 1;
+
+      const sent = await client.sendFile('me', {
+        file: tempZipPath,
+        caption,
+        workers,
+      });
+
+      db.updateSettings({
+        lastCoversMessageId: sent.id,
+        lastCoversHash: bundle.manifestHash,
+      });
+
+      this.pruneOldCoversMessages().catch(err => {
+        console.warn('[DriveGram Covers Pruning] Erro:', err?.message || err);
+      });
+
+      console.log(`[DriveGram Covers Sync] ✅ Pacote de capas salvo nas Mensagens Salvas (Msg ID: ${sent.id}).`);
+      return {
+        success: true,
+        messageId: sent.id,
+        fileCount: bundle.fileCount,
+        zipSizeBytes: bundle.zipSizeBytes,
+        message: `Pacote drivegram_covers.zip (${bundle.fileCount} capas • ${formatBytes(bundle.zipSizeBytes)}) salvo no Telegram!`,
+      };
+    } catch (err: any) {
+      console.error('[DriveGram Covers Sync] Erro ao enviar pacote de capas:', err?.message || err);
+      return { success: false, message: err?.message || 'Erro ao sincronizar pacote de capas.' };
+    } finally {
+      this.isSyncingCovers = false;
+      this.scheduleUploadPoolRelease(60 * 1000);
+      try {
+        if (fs.existsSync(tempZipPath)) fs.unlinkSync(tempZipPath);
+      } catch {}
+    }
+  }
+
+  public async restoreCoversZipFromTelegram(options?: { force?: boolean }): Promise<{
+    success: boolean;
+    extractedCount: number;
+    skippedCount?: number;
+    rejectedCount?: number;
+    message: string;
+  }> {
+    if (this.activeRestoreCoversPromise) {
+      return this.activeRestoreCoversPromise;
+    }
+
+    this.activeRestoreCoversPromise = (async () => {
+      const client = await this.ensureClient();
+      if (!client || !this.authState.isConnected) {
+        return { success: false, extractedCount: 0, message: 'Telegram não conectado.' };
+      }
+
+      const missing = db.getMissingLocalCoverFiles();
+      if (!options?.force && missing.length === 0) {
+        return { success: true, extractedCount: 0, message: 'Todas as capas já estão disponíveis localmente.' };
+      }
+
+      const latestMsg = await this.findLatestCoversMessage(client);
+      if (!latestMsg) {
+        return { success: false, extractedCount: 0, message: 'Nenhum pacote #drivegram_covers_sync encontrado nas Mensagens Salvas.' };
+      }
+
+      const tempZipPath = path.join(DATA_DIR, `drivegram_covers_restore_${process.pid}_${Date.now()}.zip`);
+      try {
+        console.log(`[DriveGram Covers Restore] Baixando drivegram_covers.zip (Msg ID: ${latestMsg.id})...`);
+        await this.downloadMediaByMessageId(latestMsg.id, tempZipPath);
+        const extracted = await extractCoversZip(UPLOADS_DIR_DB, tempZipPath);
+        console.log(`[DriveGram Covers Restore] ✅ Extraídas ${extracted.extractedCount} capa(s) (${extracted.skippedCount} já existiam, ${extracted.rejectedCount} rejeitadas).`);
+        return {
+          success: true,
+          ...extracted,
+          message: `Restauradas ${extracted.extractedCount} capa(s) do Telegram!`,
+        };
+      } catch (err: any) {
+        console.error('[DriveGram Covers Restore] Erro ao restaurar capas:', err?.message || err);
+        return { success: false, extractedCount: 0, message: err?.message || 'Erro ao restaurar pacote de capas.' };
+      } finally {
+        try {
+          if (fs.existsSync(tempZipPath)) fs.unlinkSync(tempZipPath);
+        } catch {}
+      }
+    })().finally(() => {
+      this.activeRestoreCoversPromise = null;
+    });
+
+    return this.activeRestoreCoversPromise;
+  }
+
+  public async pruneOldCoversMessages(keepCount?: number): Promise<number> {
+    const client = await this.ensureClient();
+    if (!client || !this.authState.isConnected) return 0;
+
+    const maxKeep = Math.max(1, keepCount ?? db.getMetadataRetentionCount() ?? 1);
+    const messages = await client.getMessages('me', {
+      search: '#drivegram_covers_sync',
+      limit: 50,
+    });
+    if (!messages || messages.length <= maxKeep) return 0;
+
+    const sorted = [...messages].sort((a, b) => b.id - a.id);
+    const toDelete = sorted.slice(maxKeep).map(m => m.id);
+    if (toDelete.length > 0) {
+      await client.deleteMessages('me', toDelete, { revoke: true });
+      console.log(`[DriveGram Covers Pruning] ${toDelete.length} pacote(s) antigo(s) de capas removido(s).`);
+    }
+    return toDelete.length;
   }
 
   /**
@@ -2232,6 +2478,8 @@ class TelegramService {
         let currentOffset = alignedStart;
         let skipped = 0;
         let bytesSent = 0;
+        let migrateAttempts = 0;
+        let floodAttempts = 0;
         let sender = dcId ? await client.getSender(dcId) : undefined;
 
         while (bytesSent < contentLength) {
@@ -2264,10 +2512,23 @@ class TelegramService {
               break; // EOF
             }
           } catch (invokeErr: any) {
+            const floodWaitSec = Number(invokeErr?.seconds || 0);
+            if (
+              (invokeErr?.errorMessage === 'FLOOD' || String(invokeErr?.message || '').includes('FLOOD_WAIT')) &&
+              floodWaitSec > 0 &&
+              floodAttempts < 3
+            ) {
+              floodAttempts++;
+              const waitMs = Math.min(floodWaitSec * 1000, 30000);
+              console.warn(`[DriveGram Direct Stream] FLOOD_WAIT ${floodWaitSec}s for msg ${messageId} (tentativa ${floodAttempts}/3). Aguardando ${waitMs}ms...`);
+              await new Promise(r => setTimeout(r, waitMs));
+              continue;
+            }
             if (invokeErr.errorMessage === 'FILEREF_UPGRADE_NEEDED' || invokeErr.name === 'FileMigrateError') {
               // Invalidate the cache: fileReference is stale and needs to be refreshed
               this.evictFileLocationCache(messageId);
-              if (invokeErr.newDc) {
+              if (invokeErr.newDc && migrateAttempts < 3) {
+                migrateAttempts++;
                 sender = await client.getSender(invokeErr.newDc);
                 continue;
               }

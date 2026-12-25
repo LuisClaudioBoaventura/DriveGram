@@ -21,13 +21,34 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
-import { exec, spawn } from 'child_process';
+import { pipeline } from 'stream';
+import { execFile, spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { db, fixUtf8Encoding } from './database.js';
 import { telegramService, telegramEvents } from './telegram.js';
 import { castService } from './cast.js';
 import { comicService } from './comicService.js';
+import {
+  resolveHashCoverDiskPath,
+  getMimeForCoverExt,
+  persistBufferToHash,
+  HASH_COVER_URL_PREFIX
+} from './coversStore.js';
 import { parseYouTubeUrl, extractYouTubeVideoId, fetchVideoDurationFromWatchPage } from './youtube-parser.js';
+import {
+  getSafeFilePath,
+  isSemVer,
+  isValidSessionId,
+  escapeHtml,
+  safeJsLiteral,
+  isValidHttpUrl,
+  isAllowedCoverFallbackUrl,
+  isOfficialReleaseUrl,
+  isSafeMediaOrRelativeUrl,
+  safeFetch,
+  parseByteRange,
+  stripDangerousKeys
+} from './utils/security.js';
 import { downloadYouTubeVideoToFile } from './youtube-downloader.js';
 import { FileType, DriveItem } from '../src/types/index.js';
 import {
@@ -87,13 +108,7 @@ if (!fs.existsSync(UPLOADS_DIR)) {
 
 // Helper para prevenir ataques de Path Traversal ao acessar arquivos do disco
 export function getSafeUploadPath(fileName: string): string {
-  const sanitized = path.basename(fileName).replace(/\0/g, '');
-  const resolved = path.resolve(UPLOADS_DIR, sanitized);
-  const baseResolved = path.resolve(UPLOADS_DIR);
-  if (!resolved.startsWith(baseResolved)) {
-    throw new Error('Tentativa de violação de segurança de caminho (Path Traversal)');
-  }
-  return resolved;
+  return getSafeFilePath(UPLOADS_DIR, fileName);
 }
 
 // Configurar o callback de backup automático contínuo na nuvem (Telegram)
@@ -149,7 +164,14 @@ const upload = multer({
 });
 
 const app = express();
+app.disable('x-powered-by');
 const PORT = process.env.PORT || 5000;
+
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  next();
+});
 
 app.use(cors({
   origin: '*',
@@ -180,7 +202,7 @@ app.get(['/api/health', '/api/status'], (_req, res) => {
     status: 'ok',
     uptime: Math.round(process.uptime()),
     timestamp: Date.now(),
-    version: '1.31.4',
+    version: '1.32.0',
     uploadsDir: UPLOADS_DIR,
     isEmbedded: Boolean(process.env.DRIVEGRAM_EMBEDDED)
   });
@@ -566,7 +588,17 @@ app.post('/api/files/upload', async (req, res) => {
 });
 
 app.patch('/api/files/:id', (req, res) => {
-  const file = db.updateFile(req.params.id, req.body);
+  const sanitizedUpdates = stripDangerousKeys(req.body, ['id', 'createdAt']);
+  if (sanitizedUpdates.telegramMeta && typeof sanitizedUpdates.telegramMeta === 'object') {
+    const existingFile = db.getAllFiles().find(f => f.id === req.params.id);
+    const metaUpdates = stripDangerousKeys(sanitizedUpdates.telegramMeta as Record<string, any>, ['telegramFileName']);
+    if (existingFile?.telegramMeta) {
+      sanitizedUpdates.telegramMeta = { ...existingFile.telegramMeta, ...metaUpdates };
+    } else {
+      sanitizedUpdates.telegramMeta = metaUpdates;
+    }
+  }
+  const file = db.updateFile(req.params.id, sanitizedUpdates);
   if (!file) return res.status(404).json({ error: 'Arquivo não encontrado' });
   res.json(file);
 });
@@ -1212,39 +1244,48 @@ app.get('/api/stream/:id', async (req, res) => {
         }
 
         if (range) {
-          const parts = range.replace(/bytes=/, "").split("-");
-          const start = parseInt(parts[0], 10);
-          const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-
-          if (start >= fileSize || end >= fileSize || start > end) {
+          const parsedRange = parseByteRange(range, fileSize);
+          if (!parsedRange.valid) {
             res.status(416).setHeader('Content-Range', `bytes */${fileSize}`);
             return res.end();
           }
 
+          const { start, end } = parsedRange;
           const chunksize = (end - start) + 1;
           const streamFile = fs.createReadStream(filePath, { start, end });
+          const isUnsafeInline = ['image/svg+xml', 'text/html', 'application/xhtml+xml'].includes(mimeType);
           res.writeHead(206, {
             'Content-Range': `bytes ${start}-${end}/${fileSize}`,
             'Accept-Ranges': 'bytes',
             'Content-Length': chunksize,
             'Content-Type': mimeType,
+            'X-Content-Type-Options': 'nosniff',
+            ...(isUnsafeInline ? { 'Content-Disposition': `attachment; filename="${encodeURIComponent(file.name || 'file')}"` } : {}),
             'Access-Control-Allow-Origin': '*',
             'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
             'Access-Control-Allow-Headers': '*',
             'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, Content-Type',
           });
+          res.on('close', () => { if (!streamFile.destroyed) streamFile.destroy(); });
+          streamFile.on('error', () => { if (!res.headersSent) res.status(500).end(); else res.end(); });
           return streamFile.pipe(res);
         } else {
+          const isUnsafeInline = ['image/svg+xml', 'text/html', 'application/xhtml+xml'].includes(mimeType);
           res.writeHead(200, {
             'Content-Length': fileSize,
             'Content-Type': mimeType,
             'Accept-Ranges': 'bytes',
+            'X-Content-Type-Options': 'nosniff',
+            ...(isUnsafeInline ? { 'Content-Disposition': `attachment; filename="${encodeURIComponent(file.name || 'file')}"` } : {}),
             'Access-Control-Allow-Origin': '*',
             'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
             'Access-Control-Allow-Headers': '*',
             'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, Content-Type',
           });
-          return fs.createReadStream(filePath).pipe(res);
+          const fullStream = fs.createReadStream(filePath);
+          res.on('close', () => { if (!fullStream.destroyed) fullStream.destroy(); });
+          fullStream.on('error', () => { if (!res.headersSent) res.status(500).end(); else res.end(); });
+          return fullStream.pipe(res);
         }
       }
     }
@@ -1458,7 +1499,10 @@ app.get('/api/stream/:id/playlist.m3u', (req, res) => {
 
 app.post('/api/media/open-external', (req, res) => {
   const { url, title } = req.body;
-  if (!url) return res.status(400).json({ error: 'url is required' });
+  if (!isValidHttpUrl(url)) {
+    return res.status(400).json({ error: 'URL HTTP/HTTPS válida é obrigatória' });
+  }
+  const safeTitle = String(title || 'DriveGram').replace(/[\r\n]/g, ' ').slice(0, 180);
 
   if (process.platform === 'win32') {
     const vlcCandidates = [
@@ -1467,12 +1511,12 @@ app.post('/api/media/open-external', (req, res) => {
     ];
     const vlcPath = vlcCandidates.find(p => fs.existsSync(p));
     if (vlcPath) {
-      exec(`"${vlcPath}" "${url}" --meta-title="${title || 'DriveGram'}"`, { windowsHide: true });
+      execFile(vlcPath, [url, `--meta-title=${safeTitle}`], { windowsHide: true }, () => {});
       return res.json({ success: true, player: 'vlc' });
     } else {
       const tempM3u = path.join(os.tmpdir(), 'drivegram_stream.m3u');
-      fs.writeFileSync(tempM3u, `#EXTM3U\n#EXTINF:-1,${title || 'DriveGram'}\n${url}\n`, 'utf-8');
-      exec(`cmd /c start "" "${tempM3u}"`, { windowsHide: true });
+      fs.writeFileSync(tempM3u, `#EXTM3U\n#EXTINF:-1,${safeTitle}\n${url}\n`, 'utf-8');
+      spawn('explorer.exe', [tempM3u], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
       return res.json({ success: true, player: 'default' });
     }
   }
@@ -1496,27 +1540,53 @@ app.get('/api/covers/telegram/:messageId', async (req, res) => {
     // 1. Check if cached on local disk
     const cachedFiles = fs.readdirSync(coversDir).filter(f => f.startsWith(`cover_tg_${messageId}_`));
     if (cachedFiles.length > 0) {
-      const filePath = path.join(coversDir, cachedFiles[0]);
+      const filePath = getSafeFilePath(coversDir, cachedFiles[0]);
       res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-      return fs.createReadStream(filePath).pipe(res);
+      const stream = fs.createReadStream(filePath);
+      res.on('close', () => { if (!stream.destroyed) stream.destroy(); });
+      stream.on('error', () => { if (!res.headersSent) res.status(404).end(); });
+      return stream.pipe(res);
     }
 
     // 2. Download directly from Telegram Saved Messages
     const buffer = await telegramService.getMediaBufferInMemory(messageId);
     if (buffer && buffer.length > 0) {
-      const cachedPath = path.join(coversDir, `cover_tg_${messageId}_${Date.now()}.jpg`);
+      const cachedPath = getSafeFilePath(coversDir, `cover_tg_${messageId}_${Date.now()}.jpg`);
       try {
         fs.writeFileSync(cachedPath, buffer);
       } catch (e) {}
       res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
       return res.send(buffer);
     }
 
-    // 3. Fallback URL redirect if available
+    // 3. Fallback seguro apenas para CDNs HTTPS confiáveis (sem Open Redirect)
+    // Baixa e cacheia localmente (evita HTTP 429 por Referer e reduz dependência externa)
     const fallback = req.query.fallback as string;
-    if (fallback && (fallback.startsWith('http://') || fallback.startsWith('https://'))) {
+    if (isAllowedCoverFallbackUrl(fallback)) {
+      try {
+        const fbRes = await safeFetch(fallback, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) DriveGram/1.0' },
+          signal: AbortSignal.timeout(8000),
+        }, { requireHttps: true });
+        if (fbRes.ok) {
+          const fbBuf = Buffer.from(await fbRes.arrayBuffer());
+          const fbMime = (fbRes.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
+          if (fbBuf.length > 64 && fbMime.startsWith('image/')) {
+            const cachedPath = getSafeFilePath(coversDir, `cover_tg_${messageId}_fb.jpg`);
+            try { fs.writeFileSync(cachedPath, fbBuf); } catch {}
+            res.setHeader('Content-Type', fbMime);
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Referrer-Policy', 'no-referrer');
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            return res.send(fbBuf);
+          }
+        }
+      } catch {}
+      res.setHeader('Referrer-Policy', 'no-referrer');
       return res.redirect(fallback);
     }
 
@@ -1524,37 +1594,91 @@ app.get('/api/covers/telegram/:messageId', async (req, res) => {
   } catch (e: any) {
     console.error('Error serving Telegram cover:', e);
     const fallback = req.query.fallback as string;
-    if (fallback && (fallback.startsWith('http://') || fallback.startsWith('https://'))) {
+    if (isAllowedCoverFallbackUrl(fallback)) {
       return res.redirect(fallback);
     }
     res.status(500).json({ error: 'Erro ao carregar capa do Telegram' });
   }
 });
 
+app.get('/api/covers/hash/:fileName', (req, res) => {
+  try {
+    const filePath = resolveHashCoverDiskPath(UPLOADS_DIR, req.params.fileName);
+    if (fs.existsSync(filePath)) {
+      const hashTag = req.params.fileName.split('.')[0];
+      if (req.headers['if-none-match'] === `"${hashTag}"`) {
+        return res.status(304).end();
+      }
+      res.setHeader('Content-Type', getMimeForCoverExt(req.params.fileName));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('ETag', `"${hashTag}"`);
+      const stream = fs.createReadStream(filePath);
+      res.on('close', () => { if (!stream.destroyed) stream.destroy(); });
+      stream.on('error', () => { if (!res.headersSent) res.status(404).end(); });
+      return stream.pipe(res);
+    }
+
+    // Dispara restauração em background do pacote único #drivegram_covers_sync (single-flight)
+    if (telegramService.getAuthState().isConnected) {
+      telegramService.restoreCoversZipFromTelegram().catch(() => {});
+    }
+    return res.status(404).json({ error: 'Capa não encontrada no cache local (restauração acionada se conectado).' });
+  } catch {
+    return res.status(400).json({ error: 'Identificador de capa inválido' });
+  }
+});
+
+app.get('/api/covers/stats', (_req, res) => {
+  res.json(db.getCoversStats());
+});
+
+app.post('/api/covers/migrate', async (_req, res) => {
+  try {
+    const result = db.migrateCoversToHashStore(true);
+    res.json({
+      success: true,
+      ...result,
+      stats: db.getCoversStats(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Erro ao migrar capas' });
+  }
+});
+
+app.post('/api/covers/sync', async (req, res) => {
+  const result = await telegramService.syncCoversZipToTelegram({ force: Boolean(req.body?.force) });
+  res.status(result.success ? 200 : 502).json(result);
+});
+
+app.post('/api/covers/restore', async (req, res) => {
+  const result = await telegramService.restoreCoversZipFromTelegram({ force: Boolean(req.body?.force) });
+  res.status(result.success ? 200 : 502).json(result);
+});
+
 app.get('/api/covers/local/:fileName', (req, res) => {
   try {
-    const fileName = path.basename(req.params.fileName);
     const coversDir = path.join(UPLOADS_DIR, 'covers');
-    const filePath = path.join(coversDir, fileName);
+    const filePath = getSafeFilePath(coversDir, req.params.fileName);
 
     if (fs.existsSync(filePath)) {
       res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=86400');
-      return fs.createReadStream(filePath).pipe(res);
+      const stream = fs.createReadStream(filePath);
+      res.on('close', () => { if (!stream.destroyed) stream.destroy(); });
+      stream.on('error', () => { if (!res.headersSent) res.status(404).end(); });
+      return stream.pipe(res);
     }
 
     const fallback = req.query.fallback as string;
-    if (fallback && (fallback.startsWith('http://') || fallback.startsWith('https://'))) {
+    if (isAllowedCoverFallbackUrl(fallback)) {
       return res.redirect(fallback);
     }
 
     res.status(404).json({ error: 'Capa local não encontrada' });
   } catch (e: any) {
-    const fallback = req.query.fallback as string;
-    if (fallback && (fallback.startsWith('http://') || fallback.startsWith('https://'))) {
-      return res.redirect(fallback);
-    }
-    res.status(500).json({ error: 'Erro ao carregar capa local' });
+    res.status(400).json({ error: 'Nome de capa inválido' });
   }
 });
 
@@ -1757,14 +1881,13 @@ app.post('/api/system/open-logs-folder', (_req, res) => {
 
 app.post('/api/system/open-url', (req, res) => {
   const { url } = req.body;
-  if (!url || typeof url !== 'string') {
-    return res.status(400).json({ error: 'URL inválida' });
+  if (!isValidHttpUrl(url)) {
+    return res.status(400).json({ error: 'URL inválida (apenas HTTP/HTTPS permitidos)' });
   }
   try {
     const platform = process.platform;
     if (platform === 'win32') {
-      // Inicia no navegador padrão do Windows sem janela de terminal
-      spawn('cmd.exe', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref();
+      spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
     } else if (platform === 'darwin') {
       spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
     } else {
@@ -1772,15 +1895,16 @@ app.post('/api/system/open-url', (req, res) => {
     }
     return res.json({ success: true });
   } catch (err: any) {
-    return res.status(500).json({ error: err?.message || 'Falha ao abrir URL no navegador' });
+    return res.status(500).json({ error: 'Falha ao abrir URL no navegador' });
   }
 });
 
 app.post('/api/system/download-and-run-update', async (req, res) => {
   const { downloadUrl, version } = req.body;
-  if (!downloadUrl || typeof downloadUrl !== 'string') {
-    return res.status(400).json({ error: 'URL de download é obrigatória' });
+  if (!isOfficialReleaseUrl(downloadUrl)) {
+    return res.status(400).json({ error: 'URL de atualização não autorizada (use apenas releases oficiais do GitHub DriveGram)' });
   }
+  const safeVersion = isSemVer(version) ? version.trim() : 'update';
 
   if (desktopUpdateState.isDownloading) {
     return res.json({
@@ -1807,13 +1931,13 @@ app.post('/api/system/download-and-run-update', async (req, res) => {
   (async () => {
     try {
       const tempDir = os.tmpdir();
-      const installerFileName = `DriveGram_${version || 'update'}_Setup.exe`;
-      const targetPath = path.join(tempDir, installerFileName);
+      const installerFileName = `DriveGram_${safeVersion}_Setup.exe`;
+      const targetPath = getSafeFilePath(tempDir, installerFileName);
       desktopUpdateState.installerPath = targetPath;
 
-      const response = await fetch(downloadUrl, {
+      const response = await safeFetch(downloadUrl, {
         headers: { 'User-Agent': 'DriveGram-Desktop-Updater' }
-      });
+      }, { requireHttps: true });
 
       if (!response.ok || !response.body) {
         throw new Error(`Falha no download via GitHub (${response.status} ${response.statusText})`);
@@ -1854,9 +1978,7 @@ app.post('/api/system/download-and-run-update', async (req, res) => {
       if (process.platform === 'win32') {
         setTimeout(async () => {
           try {
-            // Usa cmd /c start para garantir que o NSIS seja completamente desvinculado
-            // do processo Node atual — evita herança de handles de arquivo abertos.
-            const child = spawn('cmd.exe', ['/c', 'start', '', '/b', targetPath], {
+            const child = spawn(targetPath, [], {
               detached: true,
               stdio: 'ignore',
               windowsHide: false
@@ -2238,11 +2360,11 @@ app.get('/api/google-books/volume', async (req, res) => {
     const id = req.query.id as string;
     const apiKey = (req.query.apiKey as string) || process.env.GOOGLE_BOOKS_API_KEY || '';
 
-    if (!id || !id.trim()) {
-      return res.status(400).json({ error: 'ID do livro é obrigatório' });
+    if (!id || typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(id.trim())) {
+      return res.status(400).json({ error: 'ID do livro inválido' });
     }
 
-    const gBooksUrl = new URL(`https://www.googleapis.com/books/v1/volumes/${id.trim()}`);
+    const gBooksUrl = new URL(`https://www.googleapis.com/books/v1/volumes/${encodeURIComponent(id.trim())}`);
     if (apiKey && apiKey.trim()) {
       gBooksUrl.searchParams.set('key', apiKey.trim());
     }
@@ -2459,7 +2581,7 @@ export async function downloadImageAsBase64(imageUrl: string): Promise<string | 
 
     for (const u of tryUrls) {
       try {
-        const res = await fetch(u, {
+        const res = await safeFetch(u, {
           headers: {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
             'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
@@ -3529,6 +3651,7 @@ app.get('/api/audio-shows/:id', (req, res) => {
 
 // ---------------- UTILITÁRIO DE CONVERSÃO DE CAPAS DE PODCASTS PARA BASE64 NO JSON ----------------
 const imageBase64Cache = new Map<string, string>();
+const MAX_IMAGE_BASE64_CACHE_ENTRIES = 100;
 
 async function convertImageUrlToBase64(url?: string, timeoutMs = 8000): Promise<string | undefined> {
   if (!url || typeof url !== 'string') return undefined;
@@ -3541,6 +3664,8 @@ async function convertImageUrlToBase64(url?: string, timeoutMs = 8000): Promise<
     return imageBase64Cache.get(trimmed);
   }
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     let fetchUrl = trimmed;
     // Otimiza URLs da Apple/iTunes para resolução adequada e tamanho leve no JSON (~25KB)
@@ -3548,17 +3673,13 @@ async function convertImageUrlToBase64(url?: string, timeoutMs = 8000): Promise<
       fetchUrl = fetchUrl.replace(/\/\d+x\d+bb\./, '/300x300bb.');
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-    const resp = await fetch(fetchUrl, {
+    const resp = await safeFetch(fetchUrl, {
       signal: controller.signal,
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) DriveGram/1.0',
         'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8'
       }
     });
-    clearTimeout(timer);
 
     if (!resp.ok) {
       return trimmed;
@@ -3574,11 +3695,19 @@ async function convertImageUrlToBase64(url?: string, timeoutMs = 8000): Promise<
       return trimmed;
     }
 
-    const base64Data = `data:${mime};base64,${buffer.toString('base64')}`;
-    imageBase64Cache.set(trimmed, base64Data);
-    return base64Data;
+    // Grava diretamente no store deduplicado por SHA-1 (Opção 3: zero Base64 no JSON)
+    const persisted = persistBufferToHash(UPLOADS_DIR, buffer, mime);
+    const resultRef = persisted ? persisted.url : `data:${mime};base64,${buffer.toString('base64')}`;
+    if (imageBase64Cache.size >= MAX_IMAGE_BASE64_CACHE_ENTRIES) {
+      const oldestKey = imageBase64Cache.keys().next().value;
+      if (oldestKey !== undefined) imageBase64Cache.delete(oldestKey);
+    }
+    imageBase64Cache.set(trimmed, resultRef);
+    return resultRef;
   } catch (err: any) {
     return trimmed;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -3597,7 +3726,7 @@ async function convertEpisodeCoversToBase64(episodes: any[], defaultCoverUrl?: s
     // Se o episódio tiver uma capa individual específica DIFERENTE da capa do show
     if (ep.coverImage && ep.coverImage !== defaultCoverUrl && individualConvertedCount < maxIndividualCovers) {
       const base64 = await convertImageUrlToBase64(ep.coverImage);
-      if (base64 && base64.startsWith('data:image')) {
+      if (base64 && (base64.startsWith('data:image') || base64.startsWith(HASH_COVER_URL_PREFIX))) {
         individualConvertedCount++;
         result.push({ ...ep, coverImage: base64 });
         continue;
@@ -3889,11 +4018,12 @@ const handleParseRssRequest = async (url: string, res: any) => {
     return res.status(400).json({ error: 'URL do Feed RSS é obrigatória' });
   }
 
-  const response = await fetch(url.trim(), {
+  const response = await safeFetch(url.trim(), {
     headers: {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) DriveGramPodcastClient/1.0',
       'Accept': 'application/rss+xml, application/xml, text/xml, */*'
-    }
+    },
+    signal: AbortSignal.timeout(15000)
   });
 
   if (!response.ok) {
@@ -4622,11 +4752,12 @@ app.post('/api/audio-shows/import-podcast', async (req, res) => {
     // Strictly parse only from feedUrl if available
     if (episodes.length === 0 && feedUrl) {
       try {
-        const feedRes = await fetch(feedUrl, {
+        const feedRes = await safeFetch(feedUrl, {
           headers: {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) DriveGramPodcastClient/1.0',
             'Accept': 'application/rss+xml, application/xml, text/xml, */*'
-          }
+          },
+          signal: AbortSignal.timeout(15000)
         });
         if (feedRes.ok) {
           const xmlText = await feedRes.text();
@@ -4892,11 +5023,12 @@ async function downloadStreamWithProgress(
     updatedAt: Date.now()
   });
 
-  const res = await fetch(url, {
+  const res = await safeFetch(url, {
     headers: {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) DriveGramPodcastClient/1.0',
       'Accept': '*/*'
-    }
+    },
+    signal: AbortSignal.timeout(120000)
   });
 
   if (!res.ok || !res.body) {
@@ -5346,6 +5478,10 @@ app.get('/api/adult-vault/status', (_req, res) => {
 });
 
 app.post('/api/adult-vault/setup', (req, res) => {
+  const currentStatus = db.getAdultVaultStatus();
+  if (currentStatus.isConfigured) {
+    return res.status(409).json({ error: 'O cofre já está configurado. Use alterar senha ou recuperação.' });
+  }
   const { password, recoveryQuestion, recoveryAnswer, hint } = req.body;
   if (!password || !recoveryQuestion || !recoveryAnswer) {
     return res.status(400).json({ error: 'Senha, pergunta e resposta de segurança são obrigatórias' });
@@ -5827,7 +5963,7 @@ app.post('/api/telegram/download-all', async (_req, res) => {
 
   for (const file of allFiles) {
     const diskFileName = file.telegramMeta?.telegramFileName || `${file.id}.${file.extension}`;
-    const filePath = path.join(UPLOADS_DIR, diskFileName);
+    const filePath = getSafeUploadPath(diskFileName);
 
     if (!fs.existsSync(filePath) && file.telegramMeta?.messageId) {
       const uploadId = `download-all-${file.id}`;
@@ -5874,9 +6010,13 @@ app.get('/api/telegram/pending-uploads', (_req, res) => {
     const isUploaded = file.telegramMeta?.isUploadedToTelegram && file.telegramMeta?.messageId;
     if (isUploaded) return false;
     const diskFileName = file.telegramMeta?.telegramFileName || `${file.id}.${file.extension}`;
-    const filePath = path.join(UPLOADS_DIR, diskFileName);
-    const altFilePath = path.join(UPLOADS_DIR, file.name);
-    return fs.existsSync(filePath) || fs.existsSync(altFilePath);
+    try {
+      const filePath = getSafeUploadPath(diskFileName);
+      const altFilePath = getSafeUploadPath(file.name);
+      return fs.existsSync(filePath) || fs.existsSync(altFilePath);
+    } catch {
+      return false;
+    }
   });
 
   const totalBytes = pendingFiles.reduce((acc, f) => acc + (f.size || 0), 0);
@@ -5895,9 +6035,13 @@ app.post('/api/telegram/sync-pending', async (_req, res) => {
     const isUploaded = file.telegramMeta?.isUploadedToTelegram && file.telegramMeta?.messageId;
     if (isUploaded) return false;
     const diskFileName = file.telegramMeta?.telegramFileName || `${file.id}.${file.extension}`;
-    const filePath = path.join(UPLOADS_DIR, diskFileName);
-    const altFilePath = path.join(UPLOADS_DIR, file.name);
-    return fs.existsSync(filePath) || fs.existsSync(altFilePath);
+    try {
+      const filePath = getSafeUploadPath(diskFileName);
+      const altFilePath = getSafeUploadPath(file.name);
+      return fs.existsSync(filePath) || fs.existsSync(altFilePath);
+    } catch {
+      return false;
+    }
   });
 
   if (pendingFiles.length === 0) {
@@ -5915,9 +6059,15 @@ app.post('/api/telegram/sync-pending', async (_req, res) => {
 
   for (const file of pendingFiles) {
     const diskFileName = file.telegramMeta?.telegramFileName || `${file.id}.${file.extension}`;
-    let filePath = path.join(UPLOADS_DIR, diskFileName);
-    if (!fs.existsSync(filePath)) {
-      filePath = path.join(UPLOADS_DIR, file.name);
+    let filePath: string;
+    try {
+      filePath = getSafeUploadPath(diskFileName);
+      if (!fs.existsSync(filePath)) {
+        filePath = getSafeUploadPath(file.name);
+      }
+    } catch {
+      failedCount++;
+      continue;
     }
     if (!fs.existsSync(filePath)) {
       failedCount++;
@@ -6019,9 +6169,14 @@ app.post('/api/telegram/retry-file/:id', async (req, res) => {
   if (!file) return res.status(404).json({ error: 'Arquivo não encontrado' });
 
   const diskFileName = file.telegramMeta?.telegramFileName || `${file.id}.${file.extension}`;
-  let filePath = path.join(UPLOADS_DIR, diskFileName);
-  if (!fs.existsSync(filePath)) {
-    filePath = path.join(UPLOADS_DIR, file.name);
+  let filePath: string;
+  try {
+    filePath = getSafeUploadPath(diskFileName);
+    if (!fs.existsSync(filePath)) {
+      filePath = getSafeUploadPath(file.name);
+    }
+  } catch {
+    return res.status(400).json({ error: 'Caminho de arquivo inválido.' });
   }
   if (!fs.existsSync(filePath)) {
     return res.status(400).json({ error: 'Arquivo físico não encontrado no cache local para envio.' });
@@ -6103,14 +6258,14 @@ app.post('/api/telegram/retry-file/:id', async (req, res) => {
       });
     } else {
       activeUploadsMap.delete(uploadId);
-      return res.status(200).json({
+      return res.status(502).json({
         success: false,
         error: telegramResult.error || 'Erro ao enviar para o Telegram'
       });
     }
   } catch (err: any) {
     activeUploadsMap.delete(uploadId);
-    return res.status(200).json({ success: false, error: err.message || 'Erro no envio' });
+    return res.status(500).json({ success: false, error: err.message || 'Erro no envio' });
   }
 });
 
@@ -6257,10 +6412,12 @@ async function purgeExpiredTrashRoutine() {
           await telegramService.deleteMessageFromTelegram(file.telegramMeta.messageId);
         }
         const diskFileName = file.telegramMeta?.telegramFileName || `${file.id}.${file.extension}`;
-        const filePath = path.join(UPLOADS_DIR, diskFileName);
-        if (fs.existsSync(filePath)) {
-          try { fs.unlinkSync(filePath); } catch (e) {}
-        }
+        try {
+          const filePath = getSafeUploadPath(diskFileName);
+          if (fs.existsSync(filePath)) {
+            fs.unlinkSync(filePath);
+          }
+        } catch (e) {}
       }
       console.log(`[DriveGram Trash Auto-Purge] Purged ${expiredFiles.length} file(s) from Telegram and local cache.`);
     }
@@ -6297,17 +6454,23 @@ app.get('/tv', (req, res) => {
     castService.registerConnectedClient(rawIp, userAgent);
   }
 
-  const mediaUrl = (req.query.url as string) || (req.query.fileId ? `/api/stream/${req.query.fileId}` : '');
-  const title = (req.query.title as string) || 'DriveGram TV Player';
-  const subUrl = (req.query.subUrl as string) || '';
-  const sessionId = (req.query.session as string) || 'default';
+  const rawMediaUrl = (req.query.url as string) || (req.query.fileId && isValidSessionId(req.query.fileId) ? `/api/stream/${req.query.fileId}` : '');
+  const mediaUrl = isSafeMediaOrRelativeUrl(rawMediaUrl);
+  const title = String(req.query.title || 'DriveGram TV Player').slice(0, 120);
+  const safeTitle = escapeHtml(title);
+  const subUrl = isSafeMediaOrRelativeUrl(req.query.subUrl);
+  const sessionId = isValidSessionId(req.query.session) ? req.query.session : 'default';
+  const safeSessionIdHtml = escapeHtml(sessionId);
+
+  res.setHeader('Content-Security-Policy', "default-src 'self' 'unsafe-inline' http: https: data: blob:; media-src * blob: data:; img-src * data: blob:;");
+  res.setHeader('X-Content-Type-Options', 'nosniff');
 
   res.send(`<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${title} - DriveGram TV</title>
+  <title>${safeTitle} - DriveGram TV</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { background: #07090e; color: #fff; font-family: system-ui, -apple-system, sans-serif; display: flex; flex-direction: column; height: 100vh; overflow: hidden; user-select: none; }
@@ -6339,7 +6502,7 @@ app.get('/tv', (req, res) => {
   <div class="header" id="tvHeader">
     <div class="brand">
       <div class="brand-icon">D</div>
-      <div class="title" id="mediaTitle">${title}</div>
+      <div class="title" id="mediaTitle">${safeTitle}</div>
     </div>
     <div class="badge">
       <div class="badge-dot"></div>
@@ -6354,12 +6517,12 @@ app.get('/tv', (req, res) => {
       <p class="standby-desc">Abra o DriveGram no seu computador ou celular, escolha um vídeo e clique em <b>Transmitir</b> para assistir diretamente aqui.</p>
       <div class="standby-badge">
         <div class="badge-dot"></div>
-        <span>Sessão: ${sessionId} (Conectado à Rede Local)</span>
+        <span>Sessão: ${safeSessionIdHtml} (Conectado à Rede Local)</span>
       </div>
     </div>
 
-    <video id="tvVideo" controls autoplay playsinline ${mediaUrl ? `src="${mediaUrl}"` : ''}>
-      ${subUrl ? `<track src="${subUrl}" default label="Legenda" kind="subtitles" srclang="pt">` : ''}
+    <video id="tvVideo" controls autoplay playsinline ${mediaUrl ? `src="${escapeHtml(mediaUrl)}"` : ''}>
+      ${subUrl ? `<track src="${escapeHtml(subUrl)}" default label="Legenda" kind="subtitles" srclang="pt">` : ''}
     </video>
 
     <div class="osd" id="osd">
@@ -6370,7 +6533,7 @@ app.get('/tv', (req, res) => {
 
   <div class="footer" id="tvFooter">
     <span>Controle remoto da Smart TV: <b>OK/Espaço</b> para pausar • <b>Setas ◄ ►</b> para avançar ou voltar 10s</span>
-    <span id="sessionTag">Sessão: ${sessionId}</span>
+    <span id="sessionTag">Sessão: ${safeSessionIdHtml}</span>
   </div>
 
   <script>
@@ -6382,7 +6545,7 @@ app.get('/tv', (req, res) => {
     const footer = document.getElementById('tvFooter');
     const standby = document.getElementById('standbyScreen');
     const titleEl = document.getElementById('mediaTitle');
-    const sessionId = '${sessionId}';
+    const sessionId = ${safeJsLiteral(sessionId)};
 
     let osdTimer = null;
     function showOsd(icon, text) {
@@ -6503,7 +6666,10 @@ app.get('/tv/mirror', (req, res) => {
     castService.registerConnectedClient(rawIp, userAgent);
   }
 
-  const roomId = (req.query.room as string) || 'default';
+  const roomId = isValidSessionId(req.query.room) ? req.query.room : 'default';
+  const safeRoomHtml = escapeHtml(roomId);
+  res.setHeader('Content-Security-Policy', "default-src 'self' 'unsafe-inline' http: https: data: blob:; media-src * blob: data:;");
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   res.send(`<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
@@ -6524,7 +6690,7 @@ app.get('/tv/mirror', (req, res) => {
 <body>
   <div class="header">
     <div style="font-size: 20px; font-weight: bold; color: #38bdf8;">DriveGram Screen Mirror</div>
-    <div class="badge"><div class="dot"></div><span>Espelhamento Ao Vivo (Sala: ${roomId})</span></div>
+    <div class="badge"><div class="dot"></div><span>Espelhamento Ao Vivo (Sala: ${safeRoomHtml})</span></div>
   </div>
   <div class="container">
     <div class="status-msg" id="statusMsg">Aguardando início do espelhamento de tela no DriveGram...</div>
@@ -6533,7 +6699,7 @@ app.get('/tv/mirror', (req, res) => {
   <script>
     const videoEl = document.getElementById('mirrorVideo');
     const statusMsg = document.getElementById('statusMsg');
-    const roomId = '${roomId}';
+    const roomId = ${safeJsLiteral(roomId)};
     let pc = null;
     let lastTimestamp = 0;
 

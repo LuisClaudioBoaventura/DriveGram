@@ -6,5 +6,6 @@ commands.allow = [
   "open_devtools",
   "open_logs_folder",
   "open_external_url",
+  "open_in_external_player",
   "stop_backend_server"
 ]

@@ -19,13 +19,17 @@ const PRESET_PERFORMER_AVATARS = [
   'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=400&auto=format&fit=crop&q=80'
 ];
 
-export const PerformerModal: React.FC<PerformerModalProps> = ({
+export const PerformerModal: React.FC<PerformerModalProps> = (props) => {
+  if (!props.isOpen) return null;
+  return <PerformerModalInner {...props} />;
+};
+
+const PerformerModalInner: React.FC<PerformerModalProps> = ({
   isOpen,
   onClose,
   performer,
   onSave
 }) => {
-  if (!isOpen) return null;
 
   const [name, setName] = useState(performer?.name || '');
   const [aka, setAka] = useState(performer?.aka || '');
