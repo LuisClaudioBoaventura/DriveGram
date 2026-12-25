@@ -400,6 +400,7 @@ export function useAdultVault() {
   };
 
   const updateAdultVideoProgress = async (videoId: string, seconds: number, isCompleted?: boolean): Promise<void> => {
+    if (!isUnlocked && !getAdultVaultToken()) return;
     try {
       await vaultFetch(`/api/adult-videos/${videoId}/progress`, {
         method: 'PATCH',

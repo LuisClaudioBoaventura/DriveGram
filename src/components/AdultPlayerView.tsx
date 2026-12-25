@@ -83,6 +83,7 @@ export const AdultPlayerView: React.FC<AdultPlayerViewProps> = ({
   const [streamError, setStreamError] = useState<string | null>(null);
   const [duration, setDuration] = useState<number>(0);
   const hasPlayedRef = useRef(false);
+  const isLockingRef = useRef(false);
   const retryCountRef = useRef(0);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingResumeRef = useRef<number | null>(null);
@@ -167,12 +168,13 @@ export const AdultPlayerView: React.FC<AdultPlayerViewProps> = ({
     }
   };
 
-  const handlePauseOrEnded = (isEnded = false) => {
+  const handlePauseOrEnded = async (isEnded = false, force = false): Promise<void> => {
     if (!videoRef.current) return;
+    if (isLockingRef.current && !force) return;
     const curr = Math.floor(videoRef.current.currentTime);
     const dur = videoRef.current.duration || 0;
     const isFinished = isEnded || (dur > 0 && curr >= dur - 15);
-    onUpdateProgress(video.id, curr, isFinished);
+    await onUpdateProgress(video.id, curr, isFinished);
   };
 
   const handleToggleFav = async () => {
@@ -392,9 +394,15 @@ export const AdultPlayerView: React.FC<AdultPlayerViewProps> = ({
           {/* Lock Button (Icon Only) */}
           {onLockVault && (
             <button
-              onClick={() => {
-                handlePauseOrEnded(false);
-                onLockVault();
+              onClick={async () => {
+                if (isLockingRef.current) return;
+                isLockingRef.current = true;
+                try {
+                  videoRef.current?.pause();
+                  await handlePauseOrEnded(false, true);
+                } finally {
+                  onLockVault();
+                }
               }}
               className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-600/20 dark:hover:bg-rose-600 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 hover:text-rose-900 dark:hover:text-white shadow-sm transition-all active:scale-95"
               title="Trancar Red Locker"
