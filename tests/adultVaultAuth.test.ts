@@ -295,4 +295,12 @@ describe('integration: embedded server security & Red Locker auth', () => {
       assert.ok(Array.isArray(JSON.parse(res.body)), `${route} should return an array`);
     }
   });
+
+  it('serves /api/comics and /api/courses catalog endpoints', async () => {
+    for (const route of ['/api/comics', '/api/courses']) {
+      const res = await httpRequest('GET', route);
+      assert.equal(res.status, 200, `${route} should return 200`);
+      assert.ok(Array.isArray(JSON.parse(res.body)), `${route} should return an array`);
+    }
+  });
 });
