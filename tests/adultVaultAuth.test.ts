@@ -266,4 +266,16 @@ describe('integration: embedded server security & Red Locker auth', () => {
     const pendingRes = await httpRequest('GET', '/api/telegram/pending-uploads');
     assert.equal(pendingRes.status, 200);
   });
+
+  it('serves /api/audio-shows and validates /api/podcasts/parse-rss', async () => {
+    const showsRes = await httpRequest('GET', '/api/audio-shows');
+    assert.equal(showsRes.status, 200);
+    assert.ok(Array.isArray(JSON.parse(showsRes.body)));
+
+    const badRss = await httpRequest('POST', '/api/podcasts/parse-rss', {
+      headers: { 'Content-Type': 'application/json' },
+      body: {}
+    });
+    assert.equal(badRss.status, 400);
+  });
 });
