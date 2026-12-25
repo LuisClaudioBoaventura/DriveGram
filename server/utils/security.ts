@@ -328,3 +328,52 @@ export function sanitizeErrorMessage(input: unknown, fallback = 'Erro interno do
   }
   return cleaned || fallback;
 }
+
+/**
+ * Normaliza IPv4 mapeado em IPv6 (ex: ::ffff:127.0.0.1 -> 127.0.0.1)
+ */
+export function normalizeClientIp(rawIp: string | undefined | null): string {
+  if (!rawIp || typeof rawIp !== 'string') return '';
+  return rawIp.trim().replace(/^::ffff:/i, '');
+}
+
+/**
+ * Retorna true apenas para clientes loopback locais (PC local / Tauri / nodejs-mobile embutido).
+ */
+export function isLoopbackClientIp(rawIp: string | undefined | null): boolean {
+  const ip = normalizeClientIp(rawIp);
+  return ip === '127.0.0.1' || ip === '::1';
+}
+
+/**
+ * Verifica se a origem CORS pertence ao próprio DriveGram (localhost, Tauri, Capacitor).
+ * Origens da LAN privada só são permitidas quando allowLanOrigin=true (Cast/TV/stream).
+ */
+export function isAllowedCorsOrigin(origin: string | undefined, allowLanOrigin = false): boolean {
+  if (!origin) return true;
+  if (origin === 'null') return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+
+  const protocol = parsed.protocol.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+
+  // Origens nativas do Tauri e Capacitor
+  if (protocol === 'tauri:' || protocol === 'capacitor:' || protocol === 'ionic:') {
+    return host === 'localhost' || host === '';
+  }
+  if (protocol !== 'http:' && protocol !== 'https:') {
+    return false;
+  }
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === 'tauri.localhost') {
+    return true;
+  }
+  if (allowLanOrigin && net.isIP(host) && isPrivateOrReservedIp(host) && !isLoopbackOrLinkLocalIp(host)) {
+    return true;
+  }
+  return false;
+}

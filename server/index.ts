@@ -49,7 +49,9 @@ import {
   safeFetch,
   parseByteRange,
   stripDangerousKeys,
-  sanitizeErrorMessage
+  sanitizeErrorMessage,
+  isLoopbackClientIp,
+  isAllowedCorsOrigin
 } from './utils/security.js';
 import { downloadYouTubeVideoToFile } from './youtube-downloader.js';
 import { FileType, DriveItem } from '../src/types/index.js';
@@ -202,11 +204,76 @@ app.use((_req, res, next) => {
   next();
 });
 
-app.use(cors({
-  origin: '*',
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
-  allowedHeaders: ['*']
-}));
+const ALLOW_LAN_API = process.env.DRIVEGRAM_ALLOW_LAN_API === '1' || process.env.DRIVEGRAM_ALLOW_LAN_API === 'true';
+
+const LAN_ALLOWED_API_PREFIXES = [
+  '/api/health',
+  '/api/status',
+  '/api/stream/',
+  '/api/covers/',
+  '/api/cast/session/',
+  '/api/cast/mirror/',
+  '/api/cast/network-ip'
+];
+
+const LOOPBACK_ONLY_API_PREFIXES = [
+  '/api/system/shutdown',
+  '/api/system/open-uploads-folder',
+  '/api/system/open-logs-folder',
+  '/api/system/open-url',
+  '/api/system/download-and-run-update',
+  '/api/media/open-external'
+];
+
+function isLanAllowedApiPath(reqPath: string): boolean {
+  return LAN_ALLOWED_API_PREFIXES.some(prefix =>
+    prefix.endsWith('/') ? reqPath.startsWith(prefix) : reqPath === prefix || reqPath.startsWith(`${prefix}/`)
+  );
+}
+
+function isLoopbackOnlyApiPath(reqPath: string): boolean {
+  return LOOPBACK_ONLY_API_PREFIXES.some(prefix => reqPath === prefix || reqPath.startsWith(`${prefix}/`));
+}
+
+// CORS restrito a origens confiáveis do DriveGram (LAN apenas em rotas de Cast/TV/stream)
+app.use((req, res, next) => {
+  const reqPath = req.path || '';
+  const allowLanOrigin = ALLOW_LAN_API || isLanAllowedApiPath(reqPath) || reqPath.startsWith('/tv');
+  const origin = req.headers.origin;
+  res.setHeader('Vary', 'Origin');
+
+  const corsMiddleware = cors({
+    origin: (reqOrigin, callback) => {
+      if (isAllowedCorsOrigin(reqOrigin, allowLanOrigin)) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    },
+    credentials: Boolean(origin && isAllowedCorsOrigin(origin, allowLanOrigin)),
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Range', 'X-Adult-Vault-Token', 'X-Requested-With'],
+    exposedHeaders: ['Content-Range', 'Content-Length', 'Accept-Ranges', 'Content-Type']
+  });
+  return corsMiddleware(req, res, next);
+});
+
+// Proteção LAN: por padrão, outros dispositivos da rede só acessam player TV/Cast/streaming
+app.use((req, res, next) => {
+  const reqPath = req.path || '';
+  if (!reqPath.startsWith('/api/')) return next();
+  if (isLoopbackClientIp(req.socket.remoteAddress)) return next();
+
+  // Ações locais do sistema operacional são sempre exclusivas de loopback
+  if (isLoopbackOnlyApiPath(reqPath)) {
+    return res.status(403).json({ error: 'Ação permitida apenas no computador local.' });
+  }
+  if (ALLOW_LAN_API || isLanAllowedApiPath(reqPath)) {
+    return next();
+  }
+  return res.status(403).json({
+    error: 'Acesso pela rede local restrito ao player TV/Cast. Defina DRIVEGRAM_ALLOW_LAN_API=1 para liberar a API completa na LAN.'
+  });
+});
 
 // Limite JSON em dois níveis: 2 MB padrão global, 25 MB apenas em rotas de mídia/capa/backup
 const defaultJsonParser = express.json({ limit: '2mb' });
@@ -2136,6 +2203,11 @@ app.post('/api/system/shutdown', (_req, res) => {
 app.get('/api/files/download/:id', async (req, res) => {
   const file = db.getAllFiles().find(f => f.id === req.params.id);
   if (!file) return res.status(404).json({ error: 'Arquivo não encontrado' });
+
+  // Proteção server-side: impede download direto de arquivos do Red Locker sem sessão desbloqueada
+  if (db.getAdultVaultStatus().isConfigured && db.isAdultVaultFileId(file.id) && !isValidAdultVaultRequest(req, true)) {
+    return res.status(401).json({ error: 'Cofre Red Locker bloqueado', locked: true });
+  }
 
   const existingLocalPath = resolveExistingLocalFilePath(file);
   const diskFileName = file.telegramMeta?.telegramFileName || `${file.id}.${file.extension}`;
