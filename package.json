@@ -24,6 +24,7 @@
     "clean": "npm run clean:desktop && npm run clean:android",
     "test:smoke": "node scripts/test-server-smoke.js",
     "qa": "npm run build && npm run package:embedded && npm run test:smoke",
+    "covers:compress": "node scripts/compress-covers.js",
     "release:android": "gh workflow run release-android.yml"
   },
   "dependencies": {
