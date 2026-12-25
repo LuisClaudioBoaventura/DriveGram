@@ -1,0 +1,211 @@
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { spawn, ChildProcess } from 'node:child_process';
+
+const TEST_PORT = 5098;
+const BUNDLE_PATH = path.resolve('www/nodejs-project/server.bundle.js');
+
+function httpRequest(
+  method: string,
+  urlPath: string,
+  options: { headers?: Record<string, string>; body?: any; rawBody?: string } = {}
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+  return new Promise((resolve, reject) => {
+    const payload = options.rawBody !== undefined
+      ? options.rawBody
+      : options.body !== undefined
+        ? JSON.stringify(options.body)
+        : null;
+
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: TEST_PORT,
+        path: urlPath,
+        method,
+        headers: options.headers || {}
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          resolve({
+            status: res.statusCode || 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString('utf8')
+          });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (payload !== null) req.write(payload);
+    req.end();
+  });
+}
+
+describe('integration: embedded server security & Red Locker auth', () => {
+  let tmpDir = '';
+  let serverProc: ChildProcess | null = null;
+  let vaultToken = '';
+
+  before(async () => {
+    assert.ok(fs.existsSync(BUNDLE_PATH), 'server.bundle.js must exist (run npm run package:embedded)');
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-int-test-'));
+    const dataDir = path.join(tmpDir, 'data');
+    const uploadsDir = path.join(tmpDir, 'uploads');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(uploadsDir, { recursive: true });
+    fs.writeFileSync(path.join(uploadsDir, 'v1.mp4'), Buffer.from('0123456789abcdef'));
+
+    const seed = {
+      folders: [],
+      files: [{
+        id: 'v1',
+        name: 'v1.mp4',
+        extension: 'mp4',
+        type: 'video',
+        mimeType: 'video/mp4',
+        size: 16,
+        folderId: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      }],
+      adultVideos: [{
+        id: 'av1',
+        title: 'Test Vault Video',
+        fileId: 'v1',
+        category: 'Test',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      }],
+      adultVault: null
+    };
+    fs.writeFileSync(path.join(dataDir, 'drivegram_data.json'), JSON.stringify(seed));
+
+    serverProc = spawn(process.execPath, [BUNDLE_PATH], {
+      env: {
+        ...process.env,
+        PORT: String(TEST_PORT),
+        DRIVEGRAM_DATA_DIR: dataDir,
+        DRIVEGRAM_UPLOADS_DIR: uploadsDir,
+        DRIVEGRAM_EMBEDDED: '1'
+      },
+      stdio: 'ignore'
+    });
+
+    let ready = false;
+    for (let i = 0; i < 40; i++) {
+      try {
+        const res = await httpRequest('GET', '/api/health');
+        if (res.status === 200) {
+          ready = true;
+          break;
+        }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    assert.equal(ready, true, 'Embedded server should respond on /api/health');
+  });
+
+  after(async () => {
+    if (serverProc) {
+      serverProc.kill();
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    if (tmpDir) {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('sets security headers and enforces CORS allowlist', async () => {
+    const tauriRes = await httpRequest('GET', '/api/health', {
+      headers: { Origin: 'http://tauri.localhost' }
+    });
+    assert.equal(tauriRes.status, 200);
+    assert.equal(tauriRes.headers['x-frame-options'], 'SAMEORIGIN');
+    assert.equal(tauriRes.headers['x-content-type-options'], 'nosniff');
+    assert.equal(tauriRes.headers['referrer-policy'], 'no-referrer');
+    assert.equal(tauriRes.headers['access-control-allow-origin'], 'http://tauri.localhost');
+    assert.equal(tauriRes.headers['x-powered-by'], undefined);
+
+    const evilRes = await httpRequest('GET', '/api/folders', {
+      headers: { Origin: 'https://evil.example.com' }
+    });
+    assert.equal(evilRes.headers['access-control-allow-origin'], undefined);
+  });
+
+  it('enforces 2MB JSON limit on general routes and returns clean 400 on malformed JSON', async () => {
+    const bigPayload = JSON.stringify({ name: 'a'.repeat(2.5 * 1024 * 1024) });
+    const tooLarge = await httpRequest('POST', '/api/folders', {
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(bigPayload))
+      },
+      rawBody: bigPayload
+    });
+    assert.equal(tooLarge.status, 413);
+
+    const badJson = await httpRequest('POST', '/api/folders', {
+      headers: { 'Content-Type': 'application/json' },
+      rawBody: '{bad'
+    });
+    assert.equal(badJson.status, 400);
+    assert.equal(badJson.body.includes('<html'), false);
+  });
+
+  it('protects Red Locker setup, CRUD, stream, and download routes', async () => {
+    const setup = await httpRequest('POST', '/api/adult-vault/setup', {
+      headers: { 'Content-Type': 'application/json' },
+      body: { password: 'correct-password', recoveryQuestion: 'q', recoveryAnswer: 'a' }
+    });
+    assert.equal(setup.status, 200);
+    vaultToken = JSON.parse(setup.body).token;
+    assert.ok(vaultToken);
+
+    // Duplicate setup must return 409
+    const dupSetup = await httpRequest('POST', '/api/adult-vault/setup', {
+      headers: { 'Content-Type': 'application/json' },
+      body: { password: 'other', recoveryQuestion: 'q', recoveryAnswer: 'a' }
+    });
+    assert.equal(dupSetup.status, 409);
+
+    assert.equal((await httpRequest('GET', '/api/adult-videos')).status, 401);
+    assert.equal((await httpRequest('GET', `/api/adult-videos?vaultToken=${vaultToken}`)).status, 401);
+    assert.equal(
+      (await httpRequest('GET', '/api/adult-videos', { headers: { 'X-Adult-Vault-Token': vaultToken } })).status,
+      200
+    );
+
+    assert.equal((await httpRequest('GET', '/api/stream/v1')).status, 401);
+    assert.equal((await httpRequest('GET', `/api/stream/v1?vaultToken=${vaultToken}`)).status, 200);
+    assert.equal(
+      (await httpRequest('GET', `/api/stream/v1?vaultToken=${vaultToken}`, { headers: { Range: 'bytes=0-4' } })).status,
+      206
+    );
+    assert.equal((await httpRequest('GET', '/api/files/download/v1')).status, 401);
+    assert.equal((await httpRequest('GET', `/api/files/download/v1?vaultToken=${vaultToken}`)).status, 200);
+
+    // Lock invalidates token immediately
+    const lock = await httpRequest('POST', '/api/adult-vault/lock', {
+      headers: { 'X-Adult-Vault-Token': vaultToken }
+    });
+    assert.equal(lock.status, 200);
+    assert.equal((await httpRequest('GET', `/api/stream/v1?vaultToken=${vaultToken}`)).status, 401);
+  });
+
+  it('locks out brute-force password attempts with 429', async () => {
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const r = await httpRequest('POST', '/api/adult-vault/verify', {
+        headers: { 'Content-Type': 'application/json' },
+        body: { password: 'wrong' }
+      });
+      statuses.push(r.status);
+    }
+    assert.deepEqual(statuses, [401, 401, 401, 401, 401, 429]);
+  });
+});

@@ -22,8 +22,11 @@
     "clean:desktop": "cargo clean --manifest-path src-tauri/Cargo.toml",
     "clean:android": "cd android && gradlew clean && cd ..",
     "clean": "npm run clean:desktop && npm run clean:android",
+    "test:unit": "node --import tsx --test tests/security.test.ts tests/coversStore.test.ts tests/cast.test.ts",
+    "test:integration": "node --import tsx --test tests/adultVaultAuth.test.ts",
+    "test": "npm run test:unit && npm run test:integration",
     "test:smoke": "node scripts/test-server-smoke.js",
-    "qa": "npm run build && npm run package:embedded && npm run test:smoke",
+    "qa": "npm run build && npm run package:embedded && npm run test && npm run test:smoke",
     "covers:compress": "node scripts/compress-covers.js",
     "release:android": "gh workflow run release-android.yml"
   },
