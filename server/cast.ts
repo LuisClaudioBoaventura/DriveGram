@@ -3,7 +3,7 @@ import http from 'http';
 import dgram from 'dgram';
 import net from 'net';
 import { escapeXml, isLoopbackOrLinkLocalIp, isPrivateOrReservedIp } from './utils/security.js';
-import { execSync } from 'child_process';
+import { execFile } from 'child_process';
 import castv2Pkg from 'castv2-client';
 
 let CastV2Client: any = null;
@@ -26,7 +26,15 @@ export interface CastDevice {
   avTransportUrl?: string;
   locationUrl?: string;
   isManual?: boolean;
+  lastSeen?: number;
 }
+
+const DEVICE_TTL_MS = 30 * 60 * 1000; // 30 min
+const SESSION_TTL_MS = 30 * 60 * 1000; // 30 min
+const MIRROR_ROOM_TTL_MS = 15 * 60 * 1000; // 15 min
+const MAX_DEVICES = 200;
+const MAX_TV_SESSIONS = 100;
+const MAX_MIRROR_ROOMS = 50;
 
 export class CastService {
   private devices: Map<string, CastDevice> = new Map();
@@ -35,9 +43,68 @@ export class CastService {
   private activeCastClient: any = null;
   private activeCastPlayer: any = null;
   private activeCastDeviceId: string | null = null;
+  private pruneTimer: ReturnType<typeof setInterval>;
 
   constructor() {
     this.detectLocalInterfaces();
+    this.pruneTimer = setInterval(() => this.pruneStaleState(), 5 * 60 * 1000);
+    if (typeof this.pruneTimer.unref === 'function') {
+      this.pruneTimer.unref();
+    }
+  }
+
+  public pruneStaleState(): void {
+    const now = Date.now();
+
+    // 1. Dispositivos antigos (preserva local-pc e manuais)
+    for (const [id, dev] of this.devices.entries()) {
+      if (id === 'local-pc' || dev.isManual) continue;
+      if (dev.lastSeen && now - dev.lastSeen > DEVICE_TTL_MS) {
+        this.devices.delete(id);
+      }
+    }
+    if (this.devices.size > MAX_DEVICES) {
+      const removable = Array.from(this.devices.entries())
+        .filter(([id, dev]) => id !== 'local-pc' && !dev.isManual)
+        .sort((a, b) => (a[1].lastSeen || 0) - (b[1].lastSeen || 0));
+      while (this.devices.size > MAX_DEVICES && removable.length > 0) {
+        const [oldId] = removable.shift()!;
+        this.devices.delete(oldId);
+      }
+    }
+
+    // 2. Sessões Web TV inativas (sem listeners SSE)
+    for (const [id, session] of this.tvSessions.entries()) {
+      if (session.listeners.size === 0 && now - session.lastPing > SESSION_TTL_MS) {
+        this.tvSessions.delete(id);
+      }
+    }
+    if (this.tvSessions.size > MAX_TV_SESSIONS) {
+      const idle = Array.from(this.tvSessions.entries())
+        .filter(([, s]) => s.listeners.size === 0)
+        .sort((a, b) => a[1].lastPing - b[1].lastPing);
+      while (this.tvSessions.size > MAX_TV_SESSIONS && idle.length > 0) {
+        const [oldId] = idle.shift()!;
+        this.tvSessions.delete(oldId);
+      }
+    }
+
+    // 3. Salas de espelhamento WebRTC expiradas
+    for (const [roomId, list] of this.mirrorSignals.entries()) {
+      const latest = list.length > 0 ? list[list.length - 1].timestamp : 0;
+      if (latest === 0 || now - latest > MIRROR_ROOM_TTL_MS) {
+        this.mirrorSignals.delete(roomId);
+      }
+    }
+    if (this.mirrorSignals.size > MAX_MIRROR_ROOMS) {
+      const orderedRooms = Array.from(this.mirrorSignals.entries())
+        .map(([roomId, list]) => ({ roomId, latest: list.length > 0 ? list[list.length - 1].timestamp : 0 }))
+        .sort((a, b) => a.latest - b.latest);
+      while (this.mirrorSignals.size > MAX_MIRROR_ROOMS && orderedRooms.length > 0) {
+        const oldest = orderedRooms.shift()!;
+        this.mirrorSignals.delete(oldest.roomId);
+      }
+    }
   }
 
   // Get local network LAN IP so Smart TVs on the same Wi-Fi can reach the server
@@ -113,7 +180,8 @@ export class CastService {
       ip: cleanIp,
       type: 'dlna',
       status: 'ready',
-      isManual: true
+      isManual: true,
+      lastSeen: Date.now()
     };
     this.manualDevices.set(id, device);
     this.devices.set(id, device);
@@ -124,12 +192,12 @@ export class CastService {
    * Automatically registers or updates a connected device (e.g. mobile browser or TV opening /tv or SSE)
    */
   public registerConnectedClient(ip: string, userAgent?: string, customName?: string): CastDevice {
-    const cleanIp = ip.replace(/^.*:/, '').trim();
-    if (cleanIp === '127.0.0.1' || cleanIp === '::1' || cleanIp === this.getLocalIpAddress()) {
+    const cleanIp = ip.replace(/^::ffff:/i, '').trim();
+    if (!net.isIP(cleanIp) || cleanIp === '127.0.0.1' || cleanIp === '::1' || cleanIp === this.getLocalIpAddress()) {
       return this.devices.get('local-pc') || {
         id: 'local-pc',
         name: `Computador Local (${os.hostname()})`,
-        ip: cleanIp,
+        ip: cleanIp || '127.0.0.1',
         type: 'generic',
         status: 'ready'
       };
@@ -184,7 +252,7 @@ export class CastService {
       model = 'macOS';
     }
 
-    const id = `client-${cleanIp.replace(/\./g, '-')}`;
+    const id = `client-${cleanIp.replace(/[.:]/g, '-')}`;
     const existing = this.devices.get(id);
 
     const dev: CastDevice = {
@@ -193,10 +261,12 @@ export class CastService {
       ip: cleanIp,
       type: existing?.type && existing.type !== 'phone' ? existing.type : type,
       model: existing?.model || model,
-      status: 'ready'
+      status: 'ready',
+      lastSeen: Date.now()
     };
 
     this.devices.set(id, dev);
+    this.pruneStaleState();
     return dev;
   }
 
@@ -213,9 +283,14 @@ export class CastService {
         return resolve();
       }
 
+      let closed = false;
       const finish = () => {
+        if (closed) return;
+        closed = true;
+        clearTimeout(timer);
         try {
           if (socket) {
+            socket.removeAllListeners();
             socket.close();
           }
         } catch {}
@@ -226,7 +301,6 @@ export class CastService {
 
       socket.on('error', (err) => {
         console.warn('[CastService] SSDP socket error:', err?.message || err);
-        clearTimeout(timer);
         finish();
       });
 
@@ -283,7 +357,8 @@ export class CastService {
               type,
               model,
               status: 'ready',
-              locationUrl: location || undefined
+              locationUrl: location || undefined,
+              lastSeen: Date.now()
             };
 
             this.devices.set(devId, dev);
@@ -360,30 +435,39 @@ export class CastService {
   }
 
   /**
-   * Discovers active IP addresses and MACs on the local Wi-Fi subnet using the OS ARP cache
+   * Discovers active IP addresses and MACs on the local Wi-Fi subnet using the OS ARP cache (non-blocking)
    */
-  private getArpNeighbors(localIp: string): Array<{ ip: string; mac?: string }> {
-    const neighbors: Array<{ ip: string; mac?: string }> = [];
-    try {
-      const output = execSync('arp -a', { encoding: 'utf-8', timeout: 2000 });
-      const subnetPrefix = localIp.substring(0, localIp.lastIndexOf('.') + 1);
-      const lines = output.split('\n');
-      for (const line of lines) {
-        const match = line.match(/(\d+\.\d+\.\d+\.\d+)\s+([0-9a-fA-F-]+)/);
-        if (match) {
-          const ip = match[1];
-          const mac = match[2].toLowerCase();
-          if (ip.startsWith(subnetPrefix) && ip !== localIp && !ip.endsWith('.255') && !ip.endsWith('.1')) {
-            if (!mac.includes('ff-ff-ff-ff-ff-ff') && !mac.includes('01-00-5e') && mac !== '00-00-00-00-00-00') {
-              neighbors.push({ ip, mac });
+  private getArpNeighbors(localIp: string): Promise<Array<{ ip: string; mac?: string }>> {
+    return new Promise((resolve) => {
+      execFile('arp', ['-a'], { encoding: 'utf-8', timeout: 2000, windowsHide: true }, (err, stdout) => {
+        if (err || !stdout) {
+          if (err) {
+            console.warn('[CastService] Erro ao consultar tabela ARP:', err?.message || err);
+          }
+          return resolve([]);
+        }
+        const neighbors: Array<{ ip: string; mac?: string }> = [];
+        try {
+          const subnetPrefix = localIp.substring(0, localIp.lastIndexOf('.') + 1);
+          const lines = stdout.split(/\r?\n/);
+          for (const line of lines) {
+            const match = line.match(/(\d+\.\d+\.\d+\.\d+)\s+([0-9a-fA-F-]+)/);
+            if (match) {
+              const ip = match[1];
+              const mac = match[2].toLowerCase();
+              if (ip.startsWith(subnetPrefix) && ip !== localIp && !ip.endsWith('.255') && !ip.endsWith('.1')) {
+                if (!mac.includes('ff-ff-ff-ff-ff-ff') && !mac.includes('01-00-5e') && mac !== '00-00-00-00-00-00') {
+                  neighbors.push({ ip, mac });
+                }
+              }
             }
           }
+        } catch (parseErr: any) {
+          console.warn('[CastService] Erro ao interpretar tabela ARP:', parseErr?.message || parseErr);
         }
-      }
-    } catch (e) {
-      console.warn('[CastService] Erro ao consultar tabela ARP:', e);
-    }
-    return neighbors;
+        resolve(neighbors);
+      });
+    });
   }
 
   /**
@@ -397,8 +481,8 @@ export class CastService {
     const baseSubnet = `${parts[0]}.${parts[1]}.${parts[2]}`;
     const myLastOctet = parseInt(parts[3], 10);
 
-    // 1. Get active neighbor devices from ARP table (e.g. mobile phones, smart TVs)
-    const arpNeighbors = this.getArpNeighbors(localIp);
+    // 1. Get active neighbor devices from ARP table (non-blocking)
+    const arpNeighbors = await this.getArpNeighbors(localIp);
 
     // 2. Build candidates list: all ARP neighbors + common router DHCP range (.1 to .30) + local vicinity
     const candidateIps = new Set<string>();
@@ -416,30 +500,21 @@ export class CastService {
       return new Promise((resolve) => {
         const socket = new net.Socket();
         let isDone = false;
-        socket.setTimeout(timeout);
-        socket.once('connect', () => {
+        const finish = (ok: boolean) => {
+          if (isDone) return;
           isDone = true;
-          socket.destroy();
-          resolve(true);
-        });
-        socket.once('timeout', () => {
-          if (!isDone) {
-            isDone = true;
-            socket.destroy();
-            resolve(false);
-          }
-        });
-        socket.once('error', () => {
-          if (!isDone) {
-            isDone = true;
-            socket.destroy();
-            resolve(false);
-          }
-        });
+          socket.removeAllListeners();
+          try { socket.destroy(); } catch {}
+          resolve(ok);
+        };
+        socket.setTimeout(timeout);
+        socket.once('connect', () => finish(true));
+        socket.once('timeout', () => finish(false));
+        socket.once('error', () => finish(false));
         try {
           socket.connect(port, ip);
         } catch {
-          resolve(false);
+          finish(false);
         }
       });
     };
@@ -471,7 +546,8 @@ export class CastService {
               port: 8008,
               type: 'chromecast',
               model,
-              status: 'ready'
+              status: 'ready',
+              lastSeen: Date.now()
             });
             return;
           }
@@ -501,7 +577,8 @@ export class CastService {
               port: 8001,
               type: 'smart_tv_samsung',
               model,
-              status: 'ready'
+              status: 'ready',
+              lastSeen: Date.now()
             });
             return;
           }
@@ -533,7 +610,8 @@ export class CastService {
               port: 8060,
               type: 'roku',
               model,
-              status: 'ready'
+              status: 'ready',
+              lastSeen: Date.now()
             });
             return;
           }
@@ -555,8 +633,12 @@ export class CastService {
             ip: neighbor.ip,
             type: 'phone',
             model: neighbor.mac ? `Wi-Fi (MAC ${neighbor.mac.toUpperCase()})` : 'Rede Wi-Fi',
-            status: 'ready'
+            status: 'ready',
+            lastSeen: Date.now()
           });
+        } else {
+          const existingPhone = this.devices.get(phoneId)!;
+          existingPhone.lastSeen = Date.now();
         }
       }
     }
@@ -582,6 +664,7 @@ export class CastService {
 
       // 2. Run fast TCP probe for devices whose router blocks multicast
       await this.probeSubnetDevices();
+      this.pruneStaleState();
     } catch (e) {
       console.warn('[CastService] Erro durante escaneamento:', e);
     } finally {
@@ -703,19 +786,34 @@ export class CastService {
 
         const client = new CastV2Client();
         const connectPromise = new Promise<{ success: boolean; message: string }>((resolve) => {
+          let settled = false;
+          const settle = (result: { success: boolean; message: string }) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeoutTimer);
+            if (!result.success) {
+              try { client.close(); } catch {}
+              if (this.activeCastClient === client) {
+                this.activeCastClient = null;
+                this.activeCastPlayer = null;
+                this.activeCastDeviceId = null;
+              }
+            }
+            resolve(result);
+          };
+
           const timeoutTimer = setTimeout(() => {
-            try { client.close(); } catch {}
-            resolve({ success: false, message: 'Tempo limite ao conectar com a TV via Google Cast' });
+            settle({ success: false, message: 'Tempo limite ao conectar com a TV via Google Cast' });
           }, 8000);
 
           client.connect(device.ip, () => {
+            if (settled) return;
             console.log(`[CastService] Conectado ao Google TV (${device.ip}:8009). Iniciando DefaultMediaReceiver...`);
             client.launch(DefaultMediaReceiver, (err: any, player: any) => {
+              if (settled) return;
               if (err) {
-                clearTimeout(timeoutTimer);
-                try { client.close(); } catch {}
                 console.warn('[CastService] Erro ao iniciar DefaultMediaReceiver:', err);
-                return resolve({ success: false, message: `Falha ao iniciar player na TV: ${err?.message || err}` });
+                return settle({ success: false, message: `Falha ao iniciar player na TV: ${err?.message || err}` });
               }
 
               this.activeCastClient = client;
@@ -743,10 +841,10 @@ export class CastService {
 
               console.log(`[CastService] Carregando mídia na TV (${lanMediaUrl})...`);
               player.load(mediaPayload, { autoplay: true }, (errLoad: any, status: any) => {
-                clearTimeout(timeoutTimer);
+                if (settled) return;
                 if (errLoad) {
                   console.warn('[CastService] Erro ao carregar mídia no player:', errLoad);
-                  return resolve({ success: false, message: `Erro ao reproduzir vídeo na TV: ${errLoad?.message || errLoad}` });
+                  return settle({ success: false, message: `Erro ao reproduzir vídeo na TV: ${errLoad?.message || errLoad}` });
                 }
 
                 console.log('[CastService] Mídia iniciada com sucesso na TV!', status?.playerState);
@@ -763,7 +861,7 @@ export class CastService {
                   }
                 });
 
-                resolve({
+                settle({
                   success: true,
                   message: `Reproduzindo "${title || 'Vídeo'}" diretamente na "${device.name}"`
                 });
@@ -773,7 +871,10 @@ export class CastService {
 
           client.on('error', (err: any) => {
             console.warn('[CastService] CastV2 client error:', err?.message || err);
-            if (this.activeCastDeviceId === device.id) {
+            if (!settled) {
+              settle({ success: false, message: `Erro de conexão CastV2: ${err?.message || err}` });
+            } else if (this.activeCastClient === client) {
+              try { client.close(); } catch {}
               this.activeCastClient = null;
               this.activeCastPlayer = null;
               this.activeCastDeviceId = null;
@@ -818,8 +919,8 @@ export class CastService {
       return { success: false, message: 'Dispositivo não encontrado' };
     }
 
-    // 0. Google Cast V2 active player control
-    if (this.activeCastPlayer && (this.activeCastDeviceId === deviceId || device.type === 'chromecast')) {
+    // 0. Google Cast V2 active player control (strictly matches activeCastDeviceId)
+    if (this.activeCastPlayer && this.activeCastDeviceId === deviceId) {
       try {
         if (action === 'play') {
           this.activeCastPlayer.play(() => {});
@@ -828,29 +929,36 @@ export class CastService {
           this.activeCastPlayer.pause(() => {});
           return { success: true, message: 'Comando Pause enviado à TV' };
         } else if (action === 'stop') {
+          const clientToClose = this.activeCastClient;
           this.activeCastPlayer.stop(() => {
-            try { this.activeCastClient?.close(); } catch {}
-            this.activeCastClient = null;
-            this.activeCastPlayer = null;
-            this.activeCastDeviceId = null;
+            try { clientToClose?.close(); } catch {}
+            if (this.activeCastClient === clientToClose) {
+              this.activeCastClient = null;
+              this.activeCastPlayer = null;
+              this.activeCastDeviceId = null;
+            }
           });
           return { success: true, message: 'Reprodução parada na TV' };
-        } else if (action === 'seek' && typeof params?.time === 'number') {
-          this.activeCastPlayer.seek(params.time, () => {});
-          return { success: true, message: `Avançado para ${Math.round(params.time)}s` };
-        } else if (action === 'volume' && typeof params?.volume === 'number') {
-          this.activeCastClient?.setVolume({ level: params.volume }, () => {});
-          return { success: true, message: `Volume ajustado para ${Math.round(params.volume * 100)}%` };
+        } else if (action === 'seek' && typeof params?.time === 'number' && Number.isFinite(params.time)) {
+          const safeTime = Math.max(0, params.time);
+          this.activeCastPlayer.seek(safeTime, () => {});
+          return { success: true, message: `Avançado para ${Math.round(safeTime)}s` };
+        } else if (action === 'volume' && typeof params?.volume === 'number' && Number.isFinite(params.volume)) {
+          const safeVolume = Math.max(0, Math.min(1, params.volume));
+          this.activeCastClient?.setVolume({ level: safeVolume }, () => {});
+          return { success: true, message: `Volume ajustado para ${Math.round(safeVolume * 100)}%` };
         } else if (action === 'forward') {
-          this.activeCastPlayer.getStatus((_err: any, st: any) => {
-            const cur = st?.currentTime || 0;
-            this.activeCastPlayer.seek(cur + 10, () => {});
+          const activePlayer = this.activeCastPlayer;
+          activePlayer.getStatus((_err: any, st: any) => {
+            const cur = Number.isFinite(st?.currentTime) ? st.currentTime : 0;
+            activePlayer.seek(Math.max(0, cur + 10), () => {});
           });
           return { success: true, message: 'Avançado 10 segundos' };
         } else if (action === 'rewind') {
-          this.activeCastPlayer.getStatus((_err: any, st: any) => {
-            const cur = st?.currentTime || 0;
-            this.activeCastPlayer.seek(Math.max(0, cur - 10), () => {});
+          const activePlayer = this.activeCastPlayer;
+          activePlayer.getStatus((_err: any, st: any) => {
+            const cur = Number.isFinite(st?.currentTime) ? st.currentTime : 0;
+            activePlayer.seek(Math.max(0, cur - 10), () => {});
           });
           return { success: true, message: 'Retrocedido 10 segundos' };
         }
@@ -950,10 +1058,11 @@ export class CastService {
   }
 
   public sendSessionCommand(sessionId: string, command: any): boolean {
-    const session = this.getOrCreateSession(sessionId);
-    if (session.listeners.size === 0) {
+    const session = this.tvSessions.get(sessionId);
+    if (!session || session.listeners.size === 0) {
       return false;
     }
+    session.lastPing = Date.now();
     for (const listener of session.listeners) {
       try {
         listener('command', command);
@@ -978,15 +1087,26 @@ export class CastService {
   }
 
   public getSessionState(sessionId = 'default'): TvSessionState {
-    const session = this.getOrCreateSession(sessionId);
+    const session = this.tvSessions.get(sessionId);
+    if (!session) {
+      return {
+        currentTime: 0,
+        duration: 0,
+        isPlaying: false,
+        volume: 1,
+        updatedAt: Date.now()
+      };
+    }
     return session.state;
   }
 
   public addSessionListener(sessionId: string, listener: (event: string, data: any) => void): () => void {
     const session = this.getOrCreateSession(sessionId);
+    session.lastPing = Date.now();
     session.listeners.add(listener);
     return () => {
       session.listeners.delete(listener);
+      session.lastPing = Date.now();
     };
   }
 
@@ -995,6 +1115,7 @@ export class CastService {
 
   public pushMirrorSignal(roomId: string, type: string, payload: any): void {
     if (!this.mirrorSignals.has(roomId)) {
+      this.pruneStaleState();
       this.mirrorSignals.set(roomId, []);
     }
     const list = this.mirrorSignals.get(roomId)!;
