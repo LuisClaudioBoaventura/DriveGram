@@ -27,7 +27,7 @@ jobs:
           cache: 'npm'
 
       - name: Install Dependencies
-        run: npm install
+        run: npm ci
 
       - name: Run Full QA (Typecheck, Build, Package & Smoke Test)
         run: npm run qa
@@ -52,7 +52,7 @@ jobs:
           java-version: '21'
 
       - name: Install Dependencies
-        run: npm install
+        run: npm ci
 
       - name: Apply nodejs-mobile Gradle Patch
         run: node scripts/patch-nodejs-mobile.js

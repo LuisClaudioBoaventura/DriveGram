@@ -34,7 +34,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install Dependencies
-        run: npm install
+        run: npm ci
 
       - name: Ensure Desktop Node Runtime
         run: npm run ensure:desktop-node
