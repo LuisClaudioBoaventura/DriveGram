@@ -123,6 +123,11 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
   const videoRef = useRef<HTMLVideoElement>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
+  const [streamError, setStreamError] = useState<string | null>(null);
+  const hasPlayedRef = useRef(false);
+  const retryCountRef = useRef(0);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingResumeRef = useRef<number | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -191,12 +196,35 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
     setLocalTimestamps([...raw].sort((a, b) => a.seconds - b.seconds));
   }, [video.id, video.timestamps]);
 
-  // Resume last position on mount
+  // Reset retry state and queue safe resume position on video change
   useEffect(() => {
-    if (videoRef.current && (video.lastPositionSeconds || 0) > 0) {
-      videoRef.current.currentTime = video.lastPositionSeconds || 0;
+    hasPlayedRef.current = false;
+    retryCountRef.current = 0;
+    setStreamError(null);
+    pendingResumeRef.current = (video.lastPositionSeconds && Number.isFinite(video.lastPositionSeconds) && video.lastPositionSeconds > 5)
+      ? video.lastPositionSeconds
+      : null;
+
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
     }
-  }, [video.id]);
+
+    if (videoRef.current && videoRef.current.readyState >= 1 && pendingResumeRef.current) {
+      const dur = videoRef.current.duration;
+      if (Number.isFinite(dur) && dur > 0 && pendingResumeRef.current < dur - 5) {
+        videoRef.current.currentTime = pendingResumeRef.current;
+      }
+      pendingResumeRef.current = null;
+    }
+
+    return () => {
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
+  }, [video.id, video.fileId]);
 
   const handleTimeUpdate = () => {
     if (!videoRef.current) return;
@@ -782,34 +810,72 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
               preload="auto"
               playsInline
               onLoadedMetadata={() => {
-                if (videoRef.current && (video.lastPositionSeconds || 0) > 0) {
-                  videoRef.current.currentTime = video.lastPositionSeconds || 0;
+                const el = videoRef.current;
+                if (!el) return;
+                const target = pendingResumeRef.current;
+                pendingResumeRef.current = null;
+                if (target && Number.isFinite(target) && target > 0) {
+                  const dur = el.duration;
+                  // Protege contra lastPositionSeconds corrompido ou além da duração do vídeo (ex: 238353s)
+                  if (Number.isFinite(dur) && dur > 0 && target < dur - 5) {
+                    el.currentTime = target;
+                  } else if (Number.isFinite(dur) && dur > 0 && target >= dur - 5) {
+                    console.warn(`[VideoPlayer] Posição salva (${target}s) excede a duração (${Math.round(dur)}s). Iniciando do início.`);
+                    el.currentTime = 0;
+                  }
                 }
               }}
               onPlay={() => setIsPlaying(true)}
               onPause={() => {
                 setIsPlaying(false);
                 setIsBuffering(false);
-                if (videoRef.current) {
-                  onUpdateProgress(video.id, videoRef.current.currentTime, false);
+                if (videoRef.current && hasPlayedRef.current) {
+                  const dur = videoRef.current.duration;
+                  const curr = videoRef.current.currentTime;
+                  if (Number.isFinite(curr) && curr >= 0 && (!Number.isFinite(dur) || dur <= 0 || curr <= dur)) {
+                    onUpdateProgress(video.id, curr, false);
+                  }
                 }
               }}
               onWaiting={() => setIsBuffering(true)}
               onPlaying={() => {
+                hasPlayedRef.current = true;
+                retryCountRef.current = 0;
+                setStreamError(null);
                 setIsPlaying(true);
                 setIsBuffering(false);
               }}
-              onCanPlay={() => setIsBuffering(false)}
+              onCanPlay={() => {
+                setStreamError(null);
+                setIsBuffering(false);
+              }}
               onError={() => {
                 setIsBuffering(false);
-                if (videoRef.current && videoRef.current.currentTime > 0) {
-                  const savedTime = videoRef.current.currentTime;
-                  console.warn('[VideoPlayer] Stream pausado ou interrompido pela rede, reconectando em', savedTime);
-                  const baseSrc = videoRef.current.src.split(/[?&]_t=/)[0];
-                  const sep = baseSrc.includes('?') ? '&' : '?';
-                  videoRef.current.src = `${baseSrc}${sep}_t=${Date.now()}`;
-                  videoRef.current.currentTime = savedTime;
-                  videoRef.current.play().catch(() => {});
+                if (retryTimerRef.current) {
+                  clearTimeout(retryTimerRef.current);
+                  retryTimerRef.current = null;
+                }
+                const el = videoRef.current;
+                if (!el) return;
+
+                if (hasPlayedRef.current && retryCountRef.current < 3) {
+                  const attempt = retryCountRef.current;
+                  retryCountRef.current += 1;
+                  const delayMs = 1500 * Math.pow(2, attempt);
+                  const savedTime = el.currentTime;
+                  console.warn(`[VideoPlayer] Stream interrompido (tentativa ${attempt + 1}/3), reconectando em ${delayMs}ms...`);
+                  retryTimerRef.current = setTimeout(() => {
+                    const v = videoRef.current;
+                    if (!v) return;
+                    const baseSrc = resolveApiUrl(`/api/stream/${videoFile?.id || video.fileId}`);
+                    const sep = baseSrc.includes('?') ? '&' : '?';
+                    pendingResumeRef.current = savedTime > 0 ? savedTime : null;
+                    v.src = `${baseSrc}${sep}_t=${Date.now()}`;
+                    v.load();
+                    v.play().catch(() => {});
+                  }, delayMs);
+                } else {
+                  setStreamError('Não foi possível reproduzir este vídeo. Tente novamente ou abra em um player externo.');
                 }
               }}
               onTimeUpdate={handleTimeUpdate}
@@ -827,6 +893,42 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
                 />
               ))}
             </video>
+
+            {streamError && !isPiPHidden && (
+              <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/85 p-6 text-center gap-3">
+                <Film className="w-10 h-10 text-amber-400" />
+                <p className="text-sm font-semibold text-white max-w-md">{streamError}</p>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      retryCountRef.current = 0;
+                      hasPlayedRef.current = false;
+                      pendingResumeRef.current = null;
+                      setStreamError(null);
+                      const v = videoRef.current;
+                      if (v) {
+                        const baseSrc = resolveApiUrl(`/api/stream/${videoFile?.id || video.fileId}`);
+                        const sep = baseSrc.includes('?') ? '&' : '?';
+                        v.src = `${baseSrc}${sep}_t=${Date.now()}`;
+                        v.load();
+                        v.play().catch(() => {});
+                      }
+                    }}
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-colors"
+                  >
+                    Tentar novamente
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenExternalPlayer}
+                    className="px-4 py-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-100 text-xs font-bold transition-colors"
+                  >
+                    Abrir no VLC / Externo
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Buffering Indicator Overlay */}
             {isBuffering && isPlaying && (

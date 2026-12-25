@@ -287,4 +287,12 @@ describe('integration: embedded server security & Red Locker auth', () => {
     const badVol = await httpRequest('GET', '/api/google-books/volume?id=../invalid');
     assert.equal(badVol.status, 400);
   });
+
+  it('serves movies, personal-videos, recipes, and series catalog endpoints', async () => {
+    for (const route of ['/api/videos', '/api/personal-videos', '/api/recipes', '/api/series']) {
+      const res = await httpRequest('GET', route);
+      assert.equal(res.status, 200, `${route} should return 200`);
+      assert.ok(Array.isArray(JSON.parse(res.body)), `${route} should return an array`);
+    }
+  });
 });
