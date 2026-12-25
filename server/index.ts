@@ -42,6 +42,7 @@ import {
   escapeHtml,
   safeJsLiteral,
   isValidHttpUrl,
+  isAllowedCoverFallbackUrl,
   isOfficialReleaseUrl,
   isSafeMediaOrRelativeUrl,
   safeFetch,
@@ -168,7 +169,7 @@ const PORT = process.env.PORT || 5000;
 
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Referrer-Policy', 'no-referrer');
   next();
 });
 
@@ -1562,9 +1563,40 @@ app.get('/api/covers/telegram/:messageId', async (req, res) => {
       return res.send(buffer);
     }
 
+    // 3. Fallback seguro apenas para CDNs HTTPS confiáveis (sem Open Redirect)
+    // Baixa e cacheia localmente (evita HTTP 429 por Referer e reduz dependência externa)
+    const fallback = req.query.fallback as string;
+    if (isAllowedCoverFallbackUrl(fallback)) {
+      try {
+        const fbRes = await safeFetch(fallback, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) DriveGram/1.0' },
+          signal: AbortSignal.timeout(8000),
+        }, { requireHttps: true });
+        if (fbRes.ok) {
+          const fbBuf = Buffer.from(await fbRes.arrayBuffer());
+          const fbMime = (fbRes.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
+          if (fbBuf.length > 64 && fbMime.startsWith('image/')) {
+            const cachedPath = getSafeFilePath(coversDir, `cover_tg_${messageId}_fb.jpg`);
+            try { fs.writeFileSync(cachedPath, fbBuf); } catch {}
+            res.setHeader('Content-Type', fbMime);
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Referrer-Policy', 'no-referrer');
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            return res.send(fbBuf);
+          }
+        }
+      } catch {}
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      return res.redirect(fallback);
+    }
+
     res.status(404).json({ error: 'Capa não encontrada no Telegram' });
   } catch (e: any) {
     console.error('Error serving Telegram cover:', e);
+    const fallback = req.query.fallback as string;
+    if (isAllowedCoverFallbackUrl(fallback)) {
+      return res.redirect(fallback);
+    }
     res.status(500).json({ error: 'Erro ao carregar capa do Telegram' });
   }
 });
@@ -1637,6 +1669,11 @@ app.get('/api/covers/local/:fileName', (req, res) => {
       res.on('close', () => { if (!stream.destroyed) stream.destroy(); });
       stream.on('error', () => { if (!res.headersSent) res.status(404).end(); });
       return stream.pipe(res);
+    }
+
+    const fallback = req.query.fallback as string;
+    if (isAllowedCoverFallbackUrl(fallback)) {
+      return res.redirect(fallback);
     }
 
     res.status(404).json({ error: 'Capa local não encontrada' });

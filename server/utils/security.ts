@@ -64,6 +64,34 @@ export function isValidHttpUrl(rawUrl: unknown): rawUrl is string {
   }
 }
 
+const ALLOWED_COVER_FALLBACK_HOSTS = new Set([
+  'i.ytimg.com',
+  'img.youtube.com',
+  'yt3.ggpht.com',
+  'm.media-amazon.com',
+  'ia.media-imdb.com',
+  'books.google.com',
+  'image.tmdb.org',
+  'images.unsplash.com',
+  'is1-ssl.mzstatic.com',
+  'is2-ssl.mzstatic.com',
+  'is3-ssl.mzstatic.com',
+  'is4-ssl.mzstatic.com',
+  'is5-ssl.mzstatic.com',
+]);
+
+export function isAllowedCoverFallbackUrl(rawUrl: unknown): rawUrl is string {
+  if (typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return ALLOWED_COVER_FALLBACK_HOSTS.has(host) || host.endsWith('.googleusercontent.com');
+  } catch {
+    return false;
+  }
+}
+
 export function isOfficialReleaseUrl(rawUrl: unknown): rawUrl is string {
   if (typeof rawUrl !== 'string') return false;
   try {
