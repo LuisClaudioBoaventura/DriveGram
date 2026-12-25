@@ -37,6 +37,7 @@ import { CastModal } from './CastModal.js';
 import { MarqueeTitle } from './MarqueeTitle.js';
 import { resolveApiUrl } from '../utils/mobileBridge.js';
 import { captureVideoMidFrame } from '../utils/videoFrameCapture.js';
+import { appendAdultVaultToken } from '../hooks/useAdultVault.js';
 
 interface AdultPlayerViewProps {
   video: AdultVideo;
@@ -79,7 +80,12 @@ export const AdultPlayerView: React.FC<AdultPlayerViewProps> = ({
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [isBuffering, setIsBuffering] = useState(false);
+  const [streamError, setStreamError] = useState<string | null>(null);
   const [duration, setDuration] = useState<number>(0);
+  const hasPlayedRef = useRef(false);
+  const retryCountRef = useRef(0);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingResumeRef = useRef<number | null>(null);
   const [showPlaylistDrawer, setShowPlaylistDrawer] = useState<boolean>(false);
   const [isFav, setIsFav] = useState<boolean>(!!video.isFavorite);
   const [isAddPerformerOpen, setIsAddPerformerOpen] = useState<boolean>(false);
@@ -121,11 +127,35 @@ export const AdultPlayerView: React.FC<AdultPlayerViewProps> = ({
   const hasNext = currentIndex >= 0 && currentIndex < playlist.length - 1;
 
   const videoFile = video.fileId ? allFiles.find(f => f.id === video.fileId) : null;
+  const activeMediaId = videoFile?.id || video.fileId || '';
+  const streamUrl = activeMediaId
+    ? appendAdultVaultToken(resolveApiUrl(`/api/stream/${activeMediaId}`))
+    : '';
 
   useEffect(() => {
-    if (videoRef.current && video.lastPositionSeconds && video.lastPositionSeconds > 5) {
-      videoRef.current.currentTime = video.lastPositionSeconds;
+    hasPlayedRef.current = false;
+    retryCountRef.current = 0;
+    setStreamError(null);
+    pendingResumeRef.current = (video.lastPositionSeconds && video.lastPositionSeconds > 5)
+      ? video.lastPositionSeconds
+      : null;
+
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
     }
+
+    if (videoRef.current && pendingResumeRef.current && videoRef.current.readyState >= 1) {
+      videoRef.current.currentTime = pendingResumeRef.current;
+      pendingResumeRef.current = null;
+    }
+
+    return () => {
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
   }, [video.id, video.fileId]);
 
   const handleTimeUpdate = () => {
@@ -192,7 +222,9 @@ export const AdultPlayerView: React.FC<AdultPlayerViewProps> = ({
   const handleCaptureFrameAsCover = async () => {
     if (!onUpdateCoverImage) return;
     try {
-      const streamUrl = resolveApiUrl(`/api/stream/${videoFile?.id || video.fileId}`);
+      const captureUrl = activeMediaId
+        ? appendAdultVaultToken(resolveApiUrl(`/api/stream/${activeMediaId}`))
+        : '';
       let dataUrl: string | null = null;
 
       // 1. Tenta capturar diretamente do elemento <video> em reprodução se estiver disponível
@@ -213,11 +245,11 @@ export const AdultPlayerView: React.FC<AdultPlayerViewProps> = ({
       }
 
       // 2. Se a captura direta falhou por política de segurança de canvas, usa captureVideoMidFrame com crossOrigin explícito
-      if (!dataUrl && streamUrl) {
+      if (!dataUrl && captureUrl) {
         const currentProgressPct = videoRef.current?.duration 
           ? (videoRef.current.currentTime / videoRef.current.duration) 
           : 0.5;
-        dataUrl = await captureVideoMidFrame(streamUrl, currentProgressPct);
+        dataUrl = await captureVideoMidFrame(captureUrl, currentProgressPct);
       }
 
       if (dataUrl) {
@@ -382,13 +414,19 @@ export const AdultPlayerView: React.FC<AdultPlayerViewProps> = ({
               <>
                 <video
                   ref={videoRef}
-                  key={videoFile?.id || video.fileId}
-                  src={resolveApiUrl(`/api/stream/${videoFile?.id || video.fileId}`)}
+                  key={activeMediaId}
+                  src={streamUrl}
                   crossOrigin="anonymous"
                   controls
                   autoPlay
                   preload="auto"
                   playsInline
+                  onLoadedMetadata={() => {
+                    if (videoRef.current && pendingResumeRef.current && pendingResumeRef.current > 5) {
+                      videoRef.current.currentTime = pendingResumeRef.current;
+                      pendingResumeRef.current = null;
+                    }
+                  }}
                   onTimeUpdate={handleTimeUpdate}
                   onPause={() => {
                     setIsBuffering(false);
@@ -399,22 +437,77 @@ export const AdultPlayerView: React.FC<AdultPlayerViewProps> = ({
                     handlePauseOrEnded(true);
                   }}
                   onWaiting={() => setIsBuffering(true)}
-                  onPlaying={() => setIsBuffering(false)}
-                  onCanPlay={() => setIsBuffering(false)}
+                  onPlaying={() => {
+                    hasPlayedRef.current = true;
+                    retryCountRef.current = 0;
+                    setStreamError(null);
+                    setIsBuffering(false);
+                  }}
+                  onCanPlay={() => {
+                    setStreamError(null);
+                    setIsBuffering(false);
+                  }}
                   onError={() => {
                     setIsBuffering(false);
-                    if (videoRef.current && videoRef.current.currentTime > 0) {
-                      const savedTime = videoRef.current.currentTime;
-                      console.warn('[AdultPlayer] Stream pausado ou interrompido pela rede, reconectando em', savedTime);
-                      const baseSrc = videoRef.current.src.split(/[?&]_t=/)[0];
-                      const sep = baseSrc.includes('?') ? '&' : '?';
-                      videoRef.current.src = `${baseSrc}${sep}_t=${Date.now()}`;
-                      videoRef.current.currentTime = savedTime;
-                      videoRef.current.play().catch(() => {});
+                    if (retryTimerRef.current) {
+                      clearTimeout(retryTimerRef.current);
+                      retryTimerRef.current = null;
+                    }
+
+                    const videoEl = videoRef.current;
+                    if (!videoEl) return;
+
+                    // Só reconecta automaticamente se o stream realmente já estava tocando
+                    // e com limite de 3 tentativas + backoff exponencial para evitar loop infinito
+                    if (hasPlayedRef.current && retryCountRef.current < 3) {
+                      const attempt = retryCountRef.current;
+                      retryCountRef.current += 1;
+                      const delayMs = 1500 * Math.pow(2, attempt);
+                      const savedTime = videoEl.currentTime;
+                      console.warn(`[AdultPlayer] Stream interrompido (tentativa ${attempt + 1}/3), reconectando em ${delayMs}ms...`);
+                      retryTimerRef.current = setTimeout(() => {
+                        const el = videoRef.current;
+                        if (!el) return;
+                        const baseSrc = streamUrl.split(/[?&]_t=/)[0];
+                        const sep = baseSrc.includes('?') ? '&' : '?';
+                        pendingResumeRef.current = savedTime > 0 ? savedTime : null;
+                        el.src = `${baseSrc}${sep}_t=${Date.now()}`;
+                        el.load();
+                        el.play().catch(() => {});
+                      }, delayMs);
+                    } else {
+                      setStreamError('Não foi possível reproduzir este vídeo. Verifique se o Red Locker ainda está desbloqueado ou tente novamente.');
                     }
                   }}
                   className="w-full h-full max-h-[70vh] object-contain"
                 />
+
+                {/* Stream Error Overlay (evita loop infinito e informa o usuário) */}
+                {streamError && (
+                  <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/85 p-6 text-center gap-3">
+                    <LockKeyhole className="w-10 h-10 text-rose-500" />
+                    <p className="text-sm font-semibold text-white max-w-md">{streamError}</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        retryCountRef.current = 0;
+                        hasPlayedRef.current = false;
+                        setStreamError(null);
+                        const el = videoRef.current;
+                        if (el && streamUrl) {
+                          const baseSrc = streamUrl.split(/[?&]_t=/)[0];
+                          const sep = baseSrc.includes('?') ? '&' : '?';
+                          el.src = `${baseSrc}${sep}_t=${Date.now()}`;
+                          el.load();
+                          el.play().catch(() => {});
+                        }
+                      }}
+                      className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-colors"
+                    >
+                      Tentar novamente
+                    </button>
+                  </div>
+                )}
 
                 {/* Buffering Indicator Overlay */}
                 {isBuffering && (
@@ -811,7 +904,7 @@ export const AdultPlayerView: React.FC<AdultPlayerViewProps> = ({
         <CastModal
           isOpen={isCastModalOpen}
           onClose={() => setIsCastModalOpen(false)}
-          mediaUrl={resolveApiUrl(`/api/stream/${videoFile?.id || video.fileId}`)}
+          mediaUrl={streamUrl}
           title={video.title}
           videoElementRef={videoRef}
         />

@@ -9,10 +9,27 @@ interface VaultStatus {
   hint?: string;
 }
 
+const VAULT_UNLOCKED_KEY = 'drivegram_adult_vault_unlocked';
+const VAULT_TOKEN_KEY = 'drivegram_adult_vault_token';
+
+export function getAdultVaultToken(): string | null {
+  try {
+    return sessionStorage.getItem(VAULT_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function appendAdultVaultToken(url: string): string {
+  if (!url) return url;
+  const token = getAdultVaultToken();
+  if (!token || /[?&]vaultToken=/.test(url)) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}vaultToken=${encodeURIComponent(token)}`;
+}
+
 export function useAdultVault() {
-  const [isUnlocked, setIsUnlocked] = useState<boolean>(() => {
-    return sessionStorage.getItem('drivegram_adult_vault_unlocked') === 'true';
-  });
+  const [isUnlocked, setIsUnlocked] = useState<boolean>(false);
   const [vaultStatus, setVaultStatus] = useState<VaultStatus>({ isConfigured: false });
   const [videos, setVideos] = useState<AdultVideo[]>([]);
   const [performers, setPerformers] = useState<AdultPerformer[]>([]);
@@ -20,21 +37,66 @@ export function useAdultVault() {
   const [activeVideo, setActiveVideo] = useState<AdultVideo | null>(null);
   const [loading, setLoading] = useState(false);
 
+  const getVaultHeaders = useCallback((extra?: Record<string, string>): Record<string, string> => {
+    const token = sessionStorage.getItem(VAULT_TOKEN_KEY);
+    return {
+      ...(extra || {}),
+      ...(token ? { 'X-Adult-Vault-Token': token } : {})
+    };
+  }, []);
+
+  const clearLocalVaultState = useCallback(() => {
+    setIsUnlocked(false);
+    sessionStorage.removeItem(VAULT_UNLOCKED_KEY);
+    sessionStorage.removeItem(VAULT_TOKEN_KEY);
+    setActiveVideo(null);
+    setVideos([]);
+    setPerformers([]);
+    setCategories([]);
+  }, []);
+
+  const vaultFetch = useCallback(async (input: string, init: RequestInit = {}) => {
+    const res = await fetch(input, {
+      ...init,
+      credentials: 'include',
+      headers: getVaultHeaders(init.headers as Record<string, string> | undefined),
+    });
+    if (res.status === 401) {
+      clearLocalVaultState();
+    }
+    return res;
+  }, [getVaultHeaders, clearLocalVaultState]);
+
   const fetchVaultStatus = useCallback(async () => {
     try {
-      const res = await fetch('/api/adult-vault/status');
+      const res = await fetch('/api/adult-vault/status', {
+        credentials: 'include',
+        headers: getVaultHeaders(),
+      });
       if (res.ok) {
         const data = await res.json();
-        setVaultStatus(data);
+        setVaultStatus({
+          isConfigured: !!data.isConfigured,
+          recoveryQuestion: data.recoveryQuestion,
+          hint: data.hint,
+        });
+        if (data.isUnlocked) {
+          setIsUnlocked(true);
+          sessionStorage.setItem(VAULT_UNLOCKED_KEY, 'true');
+        } else {
+          setIsUnlocked(false);
+          sessionStorage.removeItem(VAULT_UNLOCKED_KEY);
+          sessionStorage.removeItem(VAULT_TOKEN_KEY);
+        }
       }
     } catch (e) {
       console.error('Error fetching vault status:', e);
     }
-  }, []);
+  }, [getVaultHeaders]);
 
   const fetchPerformers = useCallback(async () => {
     try {
-      const res = await fetch('/api/adult-performers');
+      const res = await vaultFetch('/api/adult-performers');
       if (res.ok) {
         const data = await res.json();
         setPerformers(data);
@@ -42,11 +104,11 @@ export function useAdultVault() {
     } catch (e) {
       console.error('Error fetching adult performers:', e);
     }
-  }, []);
+  }, [vaultFetch]);
 
   const fetchVideos = useCallback(async () => {
     try {
-      const res = await fetch('/api/adult-videos');
+      const res = await vaultFetch('/api/adult-videos');
       if (res.ok) {
         const data = await res.json();
         setVideos(data);
@@ -54,11 +116,11 @@ export function useAdultVault() {
     } catch (e) {
       console.error('Error fetching adult videos:', e);
     }
-  }, []);
+  }, [vaultFetch]);
 
   const fetchCategories = useCallback(async () => {
     try {
-      const res = await fetch('/api/adult-categories');
+      const res = await vaultFetch('/api/adult-categories');
       if (res.ok) {
         const data = await res.json();
         setCategories(data);
@@ -66,31 +128,37 @@ export function useAdultVault() {
     } catch (e) {
       console.error('Error fetching adult categories:', e);
     }
-  }, []);
+  }, [vaultFetch]);
 
   useEffect(() => {
     fetchVaultStatus();
-    fetchCategories();
-  }, [fetchVaultStatus, fetchCategories]);
+  }, [fetchVaultStatus]);
 
   useEffect(() => {
     if (isUnlocked) {
+      fetchCategories();
       fetchVideos();
       fetchPerformers();
     }
-  }, [isUnlocked, fetchVideos, fetchPerformers]);
+  }, [isUnlocked, fetchCategories, fetchVideos, fetchPerformers]);
 
   const verifyPassword = async (password: string): Promise<boolean> => {
     try {
       setLoading(true);
       const res = await fetch('/api/adult-vault/verify', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password })
       });
       if (res.ok) {
+        const data = await res.json();
+        if (data.token) {
+          sessionStorage.setItem(VAULT_TOKEN_KEY, data.token);
+        }
         setIsUnlocked(true);
-        sessionStorage.setItem('drivegram_adult_vault_unlocked', 'true');
+        sessionStorage.setItem(VAULT_UNLOCKED_KEY, 'true');
+        await fetchCategories();
         await fetchVideos();
         await fetchPerformers();
         return true;
@@ -114,13 +182,19 @@ export function useAdultVault() {
       setLoading(true);
       const res = await fetch('/api/adult-vault/setup', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password, recoveryQuestion, recoveryAnswer, hint })
       });
       if (res.ok) {
+        const data = await res.json();
+        if (data.token) {
+          sessionStorage.setItem(VAULT_TOKEN_KEY, data.token);
+        }
         setIsUnlocked(true);
-        sessionStorage.setItem('drivegram_adult_vault_unlocked', 'true');
+        sessionStorage.setItem(VAULT_UNLOCKED_KEY, 'true');
         await fetchVaultStatus();
+        await fetchCategories();
         await fetchVideos();
         await fetchPerformers();
         return true;
@@ -139,13 +213,19 @@ export function useAdultVault() {
       setLoading(true);
       const res = await fetch('/api/adult-vault/recover', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ recoveryAnswer, newPassword })
       });
       if (res.ok) {
+        const data = await res.json();
+        if (data.token) {
+          sessionStorage.setItem(VAULT_TOKEN_KEY, data.token);
+        }
         setIsUnlocked(true);
-        sessionStorage.setItem('drivegram_adult_vault_unlocked', 'true');
+        sessionStorage.setItem(VAULT_UNLOCKED_KEY, 'true');
         await fetchVaultStatus();
+        await fetchCategories();
         await fetchVideos();
         await fetchPerformers();
         return true;
@@ -168,12 +248,17 @@ export function useAdultVault() {
   ): Promise<boolean> => {
     try {
       setLoading(true);
-      const res = await fetch('/api/adult-vault/settings', {
+      const res = await fetch('/api/adult-vault/change-password', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ currentPassword, newPassword, recoveryQuestion, recoveryAnswer, hint })
       });
       if (res.ok) {
+        const data = await res.json();
+        if (data.token) {
+          sessionStorage.setItem(VAULT_TOKEN_KEY, data.token);
+        }
         await fetchVaultStatus();
         return true;
       }
@@ -187,9 +272,12 @@ export function useAdultVault() {
   };
 
   const lockVault = () => {
-    setIsUnlocked(false);
-    sessionStorage.removeItem('drivegram_adult_vault_unlocked');
-    setActiveVideo(null);
+    fetch('/api/adult-vault/lock', {
+      method: 'POST',
+      credentials: 'include',
+      headers: getVaultHeaders(),
+    }).catch(() => {});
+    clearLocalVaultState();
   };
 
   const createAdultVideoFromFolder = async (params: {
@@ -204,7 +292,7 @@ export function useAdultVault() {
     coverImage?: string;
   }): Promise<AdultVideo | null> => {
     try {
-      const res = await fetch('/api/adult-videos/from-folder', {
+      const res = await vaultFetch('/api/adult-videos/from-folder', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params)
@@ -228,7 +316,7 @@ export function useAdultVault() {
   const syncFromDriveRoot = async (): Promise<{ importedCount: number; updatedCount: number; totalVideos: number }> => {
     try {
       setLoading(true);
-      const res = await fetch('/api/adult-videos/sync-root', {
+      const res = await vaultFetch('/api/adult-videos/sync-root', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' }
       });
@@ -251,7 +339,7 @@ export function useAdultVault() {
 
           for (const cand of candidates.slice(0, 10)) {
             try {
-              const streamUrl = resolveApiUrl(`/api/stream/${cand.fileId}`);
+              const streamUrl = appendAdultVaultToken(resolveApiUrl(`/api/stream/${cand.fileId}`));
               const midFrame = await captureVideoMidFrame(streamUrl, 0.5);
               if (midFrame && midFrame.startsWith('data:image/')) {
                 await updateAdultVideo({ ...cand, coverImage: midFrame });
@@ -278,7 +366,7 @@ export function useAdultVault() {
 
   const updateAdultVideo = async (video: AdultVideo): Promise<void> => {
     try {
-      const res = await fetch(`/api/adult-videos/${video.id}`, {
+      const res = await vaultFetch(`/api/adult-videos/${video.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(video)
@@ -297,7 +385,7 @@ export function useAdultVault() {
 
   const deleteAdultVideo = async (id: string): Promise<void> => {
     try {
-      const res = await fetch(`/api/adult-videos/${id}`, {
+      const res = await vaultFetch(`/api/adult-videos/${id}`, {
         method: 'DELETE'
       });
       if (res.ok) {
@@ -313,7 +401,7 @@ export function useAdultVault() {
 
   const updateAdultVideoProgress = async (videoId: string, seconds: number, isCompleted?: boolean): Promise<void> => {
     try {
-      await fetch(`/api/adult-videos/${videoId}/progress`, {
+      await vaultFetch(`/api/adult-videos/${videoId}/progress`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ seconds, isCompleted })
@@ -335,7 +423,7 @@ export function useAdultVault() {
 
   const addCategory = async (category: string): Promise<void> => {
     try {
-      const res = await fetch('/api/adult-categories', {
+      const res = await vaultFetch('/api/adult-categories', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ category })
@@ -365,7 +453,7 @@ export function useAdultVault() {
     }
 
     try {
-      const res = await fetch(`/api/adult-videos/${videoId}/favorite`, {
+      const res = await vaultFetch(`/api/adult-videos/${videoId}/favorite`, {
         method: 'POST'
       });
       if (res.ok) {
@@ -380,7 +468,7 @@ export function useAdultVault() {
 
   const createPerformer = async (data: Partial<AdultPerformer> & { name: string }): Promise<AdultPerformer | null> => {
     try {
-      const res = await fetch('/api/adult-performers', {
+      const res = await vaultFetch('/api/adult-performers', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data)
@@ -398,7 +486,7 @@ export function useAdultVault() {
 
   const updatePerformer = async (performer: AdultPerformer): Promise<void> => {
     try {
-      const res = await fetch(`/api/adult-performers/${performer.id}`, {
+      const res = await vaultFetch(`/api/adult-performers/${performer.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(performer)
@@ -414,7 +502,7 @@ export function useAdultVault() {
 
   const deletePerformer = async (id: string): Promise<void> => {
     try {
-      const res = await fetch(`/api/adult-performers/${id}`, {
+      const res = await vaultFetch(`/api/adult-performers/${id}`, {
         method: 'DELETE'
       });
       if (res.ok) {
@@ -436,7 +524,7 @@ export function useAdultVault() {
     }));
 
     try {
-      const res = await fetch(`/api/adult-performers/${id}/favorite`, {
+      const res = await vaultFetch(`/api/adult-performers/${id}/favorite`, {
         method: 'POST'
       });
       if (res.ok) {

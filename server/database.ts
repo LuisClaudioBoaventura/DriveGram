@@ -3870,6 +3870,40 @@ class Database {
     return crypto.createHash('sha256').update(str.trim().toLowerCase()).digest('hex');
   }
 
+  private hashSecretScrypt(str: string, caseInsensitive: boolean = false): string {
+    const normalized = caseInsensitive ? str.trim().toLowerCase() : str.trim();
+    const salt = crypto.randomBytes(16).toString('hex');
+    const derived = crypto.scryptSync(normalized, salt, 64).toString('hex');
+    return `scrypt:${salt}:${derived}`;
+  }
+
+  private safeHexEqual(a: string, b: string): boolean {
+    if (!a || !b || a.length !== b.length) return false;
+    try {
+      return crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
+    } catch {
+      return false;
+    }
+  }
+
+  private verifyStoredSecret(input: string, storedHash: string, caseInsensitive: boolean = false): { valid: boolean; needsRehash: boolean } {
+    if (!input || !storedHash) return { valid: false, needsRehash: false };
+
+    if (storedHash.startsWith('scrypt:')) {
+      const parts = storedHash.split(':');
+      if (parts.length !== 3) return { valid: false, needsRehash: false };
+      const [, salt, expectedHex] = parts;
+      const normalized = caseInsensitive ? input.trim().toLowerCase() : input.trim();
+      const derivedHex = crypto.scryptSync(normalized, salt, 64).toString('hex');
+      return { valid: this.safeHexEqual(derivedHex, expectedHex), needsRehash: false };
+    }
+
+    // Retrocompatibilidade com hashes SHA-256 legados (migra para scrypt no próximo login bem-sucedido)
+    const legacyHex = this.hashString(input);
+    const valid = this.safeHexEqual(legacyHex, storedHash);
+    return { valid, needsRehash: valid };
+  }
+
   public getAdultVaultStatus(): { isConfigured: boolean; recoveryQuestion?: string; hint?: string } {
     const vs = this.data.adultVaultSettings || { isConfigured: false };
     return {
@@ -3880,12 +3914,13 @@ class Database {
   }
 
   public setupAdultVault(password: string, recoveryQuestion: string, recoveryAnswer: string, hint?: string): boolean {
+    if (this.data.adultVaultSettings?.isConfigured) return false;
     if (!password || !recoveryQuestion || !recoveryAnswer) return false;
     this.data.adultVaultSettings = {
       isConfigured: true,
-      passwordHash: this.hashString(password),
+      passwordHash: this.hashSecretScrypt(password, false),
       recoveryQuestion: recoveryQuestion.trim(),
-      recoveryAnswerHash: this.hashString(recoveryAnswer),
+      recoveryAnswerHash: this.hashSecretScrypt(recoveryAnswer, true),
       hint: hint?.trim() || undefined,
       updatedAt: new Date().toISOString()
     };
@@ -3896,16 +3931,26 @@ class Database {
   public verifyAdultPassword(password: string): boolean {
     const vs = this.data.adultVaultSettings;
     if (!vs || !vs.isConfigured || !vs.passwordHash) return false;
-    return this.hashString(password) === vs.passwordHash;
+    const check = this.verifyStoredSecret(password, vs.passwordHash, false);
+    if (check.valid && check.needsRehash) {
+      vs.passwordHash = this.hashSecretScrypt(password, false);
+      vs.updatedAt = new Date().toISOString();
+      this.save(this.data);
+    }
+    return check.valid;
   }
 
   public verifyAndResetAdultPassword(recoveryAnswer: string, newPassword: string): boolean {
     const vs = this.data.adultVaultSettings;
     if (!vs || !vs.isConfigured || !vs.recoveryAnswerHash) return false;
-    if (this.hashString(recoveryAnswer) !== vs.recoveryAnswerHash) return false;
+    const check = this.verifyStoredSecret(recoveryAnswer, vs.recoveryAnswerHash, true);
+    if (!check.valid) return false;
     if (!newPassword || newPassword.trim().length === 0) return false;
 
-    vs.passwordHash = this.hashString(newPassword);
+    vs.passwordHash = this.hashSecretScrypt(newPassword, false);
+    if (check.needsRehash) {
+      vs.recoveryAnswerHash = this.hashSecretScrypt(recoveryAnswer, true);
+    }
     vs.updatedAt = new Date().toISOString();
     this.save(this.data);
     return true;
@@ -3917,13 +3962,13 @@ class Database {
     if (!this.verifyAdultPassword(currentPassword)) return false;
 
     if (newPassword && newPassword.trim()) {
-      vs.passwordHash = this.hashString(newPassword);
+      vs.passwordHash = this.hashSecretScrypt(newPassword, false);
     }
     if (recoveryQuestion && recoveryQuestion.trim()) {
       vs.recoveryQuestion = recoveryQuestion.trim();
     }
     if (recoveryAnswer && recoveryAnswer.trim()) {
-      vs.recoveryAnswerHash = this.hashString(recoveryAnswer);
+      vs.recoveryAnswerHash = this.hashSecretScrypt(recoveryAnswer, true);
     }
     if (hint !== undefined) {
       vs.hint = hint.trim() || undefined;
@@ -3931,6 +3976,11 @@ class Database {
     vs.updatedAt = new Date().toISOString();
     this.save(this.data);
     return true;
+  }
+
+  public isAdultVaultFileId(fileId: string): boolean {
+    if (!fileId) return false;
+    return (this.data.adultVideos || []).some(v => v.fileId === fileId);
   }
 
   // ---------------- ADULT VIDEOS CRUD ----------------

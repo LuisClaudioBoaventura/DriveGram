@@ -2,6 +2,8 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Film, X, Upload, Link as LinkIcon, Image as ImageIcon, Save, Check, Flame, LockKeyhole, Camera, Play, Pause, RotateCcw } from 'lucide-react';
 import { AdultVideo, DriveItem, AdultPerformer } from '../types/index.js';
 import { PerformerAutocompleteInput } from './PerformerAutocompleteInput.js';
+import { resolveApiUrl } from '../utils/mobileBridge.js';
+import { appendAdultVaultToken } from '../hooks/useAdultVault.js';
 
 interface EditAdultVideoModalProps {
   isOpen: boolean;
@@ -450,7 +452,8 @@ export const EditAdultVideoModal: React.FC<EditAdultVideoModalProps> = ({
                     ref={previewVideoRef}
                     controls
                     playsInline
-                    src={`/api/stream/${targetVideoFile.id}`}
+                    src={appendAdultVaultToken(resolveApiUrl(`/api/stream/${targetVideoFile.id}`))}
+                    crossOrigin="anonymous"
                     className="w-full h-full object-contain"
                   />
                 </div>
@@ -537,6 +540,7 @@ export const EditAdultVideoModal: React.FC<EditAdultVideoModalProps> = ({
               <div className="grid grid-cols-6 gap-2">
                 {folderImageFiles.map(imgFile => {
                   const url = `/api/stream/${imgFile.id}`;
+                  const displayUrl = appendAdultVaultToken(resolveApiUrl(url));
                   return (
                     <button
                       type="button"
@@ -546,7 +550,7 @@ export const EditAdultVideoModal: React.FC<EditAdultVideoModalProps> = ({
                         coverImage === url ? 'border-rose-500 ring-2 ring-rose-500/30 scale-105' : 'border-transparent opacity-70 hover:opacity-100'
                       }`}
                     >
-                      <img src={url} alt={imgFile.name} className="w-full h-full object-cover" />
+                      <img src={displayUrl} alt={imgFile.name} className="w-full h-full object-cover" />
                     </button>
                   );
                 })}
