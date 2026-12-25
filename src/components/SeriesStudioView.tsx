@@ -423,10 +423,13 @@ export const SeriesStudioView: React.FC<SeriesStudioViewProps> = ({
     };
   }, [handleEpisodeEnded]);
 
-  // Continuously register 'listening' to YouTube iframe so it sends stateChange postMessages
+  // Continuously register 'listening' to YouTube iframe only after it has finished loading
+  const isIframeLoadedRef = useRef(false);
   useEffect(() => {
+    isIframeLoadedRef.current = false;
     if (!iframeRef.current) return;
     const sendListening = () => {
+      if (!isIframeLoadedRef.current) return;
       try {
         iframeRef.current?.contentWindow?.postMessage(
           JSON.stringify({ event: 'listening', id: playingEpisode?.id || 'yt-player' }),
@@ -435,7 +438,6 @@ export const SeriesStudioView: React.FC<SeriesStudioViewProps> = ({
       } catch (e) {}
     };
 
-    sendListening();
     const interval = setInterval(sendListening, 1500);
     return () => clearInterval(interval);
   }, [playingEpisode?.id]);
@@ -740,6 +742,7 @@ export const SeriesStudioView: React.FC<SeriesStudioViewProps> = ({
                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                   allowFullScreen
                   onLoad={() => {
+                    isIframeLoadedRef.current = true;
                     try {
                       iframeRef.current?.contentWindow?.postMessage(
                         JSON.stringify({ event: 'listening', id: 'yt-player' }),

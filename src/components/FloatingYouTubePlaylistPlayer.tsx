@@ -244,10 +244,13 @@ export const FloatingYouTubePlaylistPlayer: React.FC<FloatingYouTubePlaylistPlay
     };
   }, [handleEpisodeEnded]);
 
-  // Register 'listening' to YouTube iframe
+  // Register 'listening' to YouTube iframe only after it finishes loading
+  const isIframeLoadedRef = useRef(false);
   useEffect(() => {
+    isIframeLoadedRef.current = false;
     if (!iframeRef.current) return;
     const sendListening = () => {
+      if (!isIframeLoadedRef.current) return;
       try {
         iframeRef.current?.contentWindow?.postMessage(
           JSON.stringify({ event: 'listening', id: activeEpisode?.id || 'yt-pip-player' }),
@@ -256,7 +259,6 @@ export const FloatingYouTubePlaylistPlayer: React.FC<FloatingYouTubePlaylistPlay
       } catch (e) {}
     };
 
-    sendListening();
     const interval = setInterval(sendListening, 1500);
     return () => clearInterval(interval);
   }, [activeEpisode?.id]);
@@ -485,6 +487,7 @@ export const FloatingYouTubePlaylistPlayer: React.FC<FloatingYouTubePlaylistPlay
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                 allowFullScreen
                 onLoad={() => {
+                  isIframeLoadedRef.current = true;
                   try {
                     iframeRef.current?.contentWindow?.postMessage(
                       JSON.stringify({ event: 'listening', id: 'yt-pip-player' }),

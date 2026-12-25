@@ -354,6 +354,35 @@ fn purge_stale_webview_cache() {
     }
 }
 
+fn is_drivegram_backend_healthy() -> bool {
+    use std::io::{Read, Write};
+    let addr = match "127.0.0.1:5000".parse() {
+        Ok(a) => a,
+        Err(_) => return false,
+    };
+    let mut stream = match std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(250)) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(400)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(400)));
+    if stream
+        .write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:5000\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut buf = [0u8; 1024];
+    let n = match stream.read(&mut buf) {
+        Ok(n) if n > 0 => n,
+        _ => return false,
+    };
+    let resp = String::from_utf8_lossy(&buf[..n]);
+    (resp.starts_with("HTTP/1.1 200") || resp.starts_with("HTTP/1.0 200"))
+        && resp.contains("\"status\":\"ok\"")
+        && resp.contains("\"version\":")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "windows")]
@@ -376,9 +405,9 @@ pub fn run() {
 
             let app_handle = app.handle().clone();
             std::thread::spawn(move || {
-                for _ in 0..60 {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    if std::net::TcpStream::connect("127.0.0.1:5000").is_ok() {
+                for _ in 0..80 {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    if is_drivegram_backend_healthy() {
                         if let Some(window) = app_handle.get_webview_window("main") {
                             if let Ok(url) = tauri::Url::parse("http://127.0.0.1:5000") {
                                 let _ = window.navigate(url);

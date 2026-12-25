@@ -9,20 +9,38 @@ import { extractYouTubeVideoId } from './youtube-parser.js';
 
 const execFileAsync = promisify(execFile);
 
-// Register a safe JS evaluator for youtubei.js so MWEB/WEB signature & n-parameter deciphering works.
-if (!Platform.shim.eval) {
-  Platform.shim.eval = async (data: any, env: Record<string, any>) => {
-    const properties: string[] = [];
-    if (env.n) {
-      properties.push(`n: exportedVars.nFunction(${JSON.stringify(env.n)})`);
-    }
-    if (env.sig) {
-      properties.push(`sig: exportedVars.sigFunction(${JSON.stringify(env.sig)})`);
-    }
-    const code = `(function() { ${data.output}\n return { ${properties.join(', ')} }; })()`;
-    return vm.runInNewContext(code, {}, { timeout: 2500 });
-  };
-}
+// Register a hardened JS evaluator for youtubei.js v18+ so MWEB/WEB signature & n-parameter deciphering works.
+// Note: youtubei.js ships a throwing stub at Platform.shim.eval by default, so we must always override it.
+// codeGeneration: { strings: false, wasm: false } blocks eval()/Function() escapes inside the VM context.
+const MAX_YT_EVAL_CODE_BYTES = 4 * 1024 * 1024;
+Platform.shim.eval = async (data: any, env: Record<string, any>) => {
+  const rawOutput = typeof data?.output === 'string' ? data.output : '';
+  if (!rawOutput || rawOutput.length > MAX_YT_EVAL_CODE_BYTES) {
+    throw new Error('Código decipher do YouTube ausente ou acima do limite permitido');
+  }
+  const properties: string[] = [];
+  if (env?.n !== undefined) {
+    properties.push(`n: exportedVars.nFunction(${JSON.stringify(env.n)})`);
+  }
+  if (env?.sig !== undefined) {
+    properties.push(`sig: exportedVars.sigFunction(${JSON.stringify(env.sig)})`);
+  }
+  const code = `(function() { "use strict"; ${rawOutput}\n return { ${properties.join(', ')} }; })()`;
+  const sandbox = Object.create(null);
+  const context = vm.createContext(sandbox, {
+    name: 'youtube-decipher',
+    codeGeneration: { strings: false, wasm: false },
+  });
+  const script = new vm.Script(code, { filename: 'youtube-decipher.vm' });
+  const result = script.runInContext(context, { timeout: 5000, breakOnSigint: true });
+  if (!result || typeof result !== 'object') {
+    throw new Error('Resultado inválido do decipher do YouTube');
+  }
+  const out: Record<string, string> = {};
+  if (typeof result.n === 'string') out.n = result.n;
+  if (typeof result.sig === 'string') out.sig = result.sig;
+  return out;
+};
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

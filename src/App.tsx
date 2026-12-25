@@ -76,6 +76,7 @@ import { DriveItem, FolderItem, Course, Book, ComicBook, MovieVideo, PersonalVid
 import { getFilesFromDataTransfer } from './utils/dragDropUtils.js';
 import { isRedLockerFolder } from './utils/libraryFolderUtils.js';
 import { useTheme } from './utils/theme.js';
+import { ErrorBoundary } from './components/ErrorBoundary.js';
 import { UploadCloud, Lock, Flame, LockKeyhole } from 'lucide-react';
 
 export function App() {
@@ -645,6 +646,11 @@ export function App() {
         <main ref={mainContentRef} className="flex-1 flex flex-col w-full max-w-full overflow-y-auto overflow-x-hidden relative pb-content-safe">
           {/* Single Persistent Video Player */}
           {activePlayingMovie && (
+            <ErrorBoundary
+              compact
+              label="Player de Vídeo"
+              onReset={() => setSelectedVideoForView(null)}
+            >
             <VideoPlayerView
               video={activePlayingMovie}
               allFiles={fs.allFiles}
@@ -714,10 +720,16 @@ export function App() {
                 }
               }}
             />
+            </ErrorBoundary>
           )}
 
           {/* Persistent Course Player / View */}
           {activePlayingCourse && (
+            <ErrorBoundary
+              compact
+              label="Player de Curso"
+              onReset={() => setSelectedCourseForView(null)}
+            >
             <CourseView
               course={activePlayingCourse}
               isPiPHidden={!isCourseVisibleInMain}
@@ -757,9 +769,15 @@ export function App() {
               }}
               onShowToast={showToast}
             />
+            </ErrorBoundary>
           )}
 
           {!isMovieVisibleInMain && !isCourseVisibleInMain && (
+            <ErrorBoundary
+              key={`${fs.activeTab}-${selectedBookForView?.id || ''}-${selectedAdultVideoForView?.id || ''}-${selectedRecipeForView?.id || ''}`}
+              compact
+              label="Visualização"
+            >
             <>
               {selectedBookForView ? (
                 /* Active Audiobook / E-Book Reader Studio */
@@ -1383,6 +1401,7 @@ export function App() {
             </div>
           )}
         </>
+            </ErrorBoundary>
       )}
 
           {/* Drag & Drop Visual Overlay */}
