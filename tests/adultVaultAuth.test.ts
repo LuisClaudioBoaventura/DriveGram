@@ -223,4 +223,11 @@ describe('integration: embedded server security & Red Locker auth', () => {
     const mirrorRes = await httpRequest('GET', '/tv/mirror');
     assert.equal(mirrorRes.status, 200);
   });
+
+  it('serves /api/covers/stats and rejects invalid cover hash identifiers', async () => {
+    const statsRes = await httpRequest('GET', '/api/covers/stats');
+    assert.equal(statsRes.status, 200);
+    const badHash = await httpRequest('GET', '/api/covers/hash/invalid-name.jpg');
+    assert.equal(badHash.status, 400);
+  });
 });
