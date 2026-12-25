@@ -21,7 +21,12 @@ const PRESET_COVERS = [
   'https://images.unsplash.com/photo-1487180144351-b8472da7d491?w=800&auto=format&fit=crop&q=60'
 ];
 
-export const EditAudioModal: React.FC<EditAudioModalProps> = ({
+export const EditAudioModal: React.FC<EditAudioModalProps> = (props) => {
+  if (!props.isOpen || !props.audioShow) return null;
+  return <EditAudioModalInner {...props} audioShow={props.audioShow} />;
+};
+
+const EditAudioModalInner: React.FC<EditAudioModalProps & { audioShow: NonNullable<EditAudioModalProps['audioShow']> }> = ({
   isOpen,
   onClose,
   audioShow,
@@ -30,7 +35,6 @@ export const EditAudioModal: React.FC<EditAudioModalProps> = ({
   onSave,
   onAddCategory
 }) => {
-  if (!isOpen || !audioShow) return null;
 
   const [title, setTitle] = useState(audioShow.title);
   const [showType, setShowType] = useState<'music_album' | 'podcast' | 'playlist'>(audioShow.showType || 'music_album');

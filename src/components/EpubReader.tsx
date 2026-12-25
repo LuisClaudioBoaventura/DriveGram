@@ -106,9 +106,23 @@ export const EpubReader: React.FC<EpubReaderProps> = ({ file }) => {
     }
   }, []);
 
+  // Keep latest callbacks/settings in refs so theme/font changes never reload the entire EPUB
+  const latestThemeRef = useRef(theme);
+  const latestFontSizeRef = useRef(fontSize);
+  const nextPageRef = useRef(nextPage);
+  const prevPageRef = useRef(prevPage);
+  const applyThemeRef = useRef(applyTheme);
+  latestThemeRef.current = theme;
+  latestFontSizeRef.current = fontSize;
+  nextPageRef.current = nextPage;
+  prevPageRef.current = prevPage;
+  applyThemeRef.current = applyTheme;
+
   // Initialize ePub reader
   useEffect(() => {
     let isMounted = true;
+    const abortController = new AbortController();
+    const iframeKeydownCleanups: Array<() => void> = [];
     const streamUrl = resolveApiUrl(`/api/stream/${file.id}`);
 
     async function initEpub() {
@@ -120,7 +134,7 @@ export const EpubReader: React.FC<EpubReaderProps> = ({ file }) => {
         viewerRef.current.innerHTML = '';
 
         // Fetch binary data directly to ensure clean zip extraction in memory
-        const res = await fetch(streamUrl);
+        const res = await fetch(streamUrl, { signal: abortController.signal });
         if (!res.ok) {
           throw new Error(`Falha ao baixar arquivo EPUB (HTTP ${res.status})`);
         }
@@ -138,20 +152,22 @@ export const EpubReader: React.FC<EpubReaderProps> = ({ file }) => {
         });
         renditionRef.current = rendition;
 
-        applyTheme(theme, rendition);
-        rendition.themes.fontSize(`${fontSize}%`);
+        applyThemeRef.current(latestThemeRef.current, rendition);
+        rendition.themes.fontSize(`${latestFontSizeRef.current}%`);
 
         // Register keydown navigation inside the book iframe
         rendition.hooks.content.register((contents: any) => {
           const doc = contents.document;
           if (doc) {
-            doc.addEventListener('keydown', (e: KeyboardEvent) => {
+            const onKeyDown = (e: KeyboardEvent) => {
               if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
-                nextPage();
+                nextPageRef.current();
               } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
-                prevPage();
+                prevPageRef.current();
               }
-            });
+            };
+            doc.addEventListener('keydown', onKeyDown);
+            iframeKeydownCleanups.push(() => doc.removeEventListener('keydown', onKeyDown));
           }
         });
 
@@ -199,6 +215,7 @@ export const EpubReader: React.FC<EpubReaderProps> = ({ file }) => {
 
         if (isMounted) setLoading(false);
       } catch (err: any) {
+        if (err?.name === 'AbortError') return;
         console.error('Error initializing ePub reader:', err);
         if (isMounted) {
           setError(err.message || 'Falha ao processar arquivo EPUB.');
@@ -211,6 +228,10 @@ export const EpubReader: React.FC<EpubReaderProps> = ({ file }) => {
 
     return () => {
       isMounted = false;
+      abortController.abort();
+      iframeKeydownCleanups.forEach(cleanup => {
+        try { cleanup(); } catch {}
+      });
       if (resizeObserverRef.current) {
         resizeObserverRef.current.disconnect();
       }
@@ -220,7 +241,7 @@ export const EpubReader: React.FC<EpubReaderProps> = ({ file }) => {
         } catch (e) {}
       }
     };
-  }, [file.id, applyTheme, fontSize, theme, nextPage, prevPage]);
+  }, [file.id]);
 
   // Update theme when changed
   useEffect(() => {

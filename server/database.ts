@@ -252,6 +252,9 @@ export function deepSanitizeUtf8<T>(obj: T): T {
   if (typeof obj === 'object') {
     const res: any = {};
     for (const key of Object.keys(obj)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        continue;
+      }
       res[key] = deepSanitizeUtf8((obj as any)[key]);
     }
     return res;
@@ -350,10 +353,29 @@ class Database {
         return sanitized;
       }
     } catch (e) {
-      console.error('Error loading database, initializing with default data:', e);
+      console.error('Error loading database:', e);
+      // Preserva o arquivo corrompido e tenta recuperar do backup local antes de sobrescrever com defaults
+      try {
+        if (fs.existsSync(DB_FILE)) {
+          const corruptBackup = `${DB_FILE}.corrupt-${Date.now()}`;
+          fs.copyFileSync(DB_FILE, corruptBackup);
+          console.error('[DriveGram Database] Arquivo corrompido preservado em:', corruptBackup);
+        }
+        const localBackupFile = path.join(DATA_DIR, 'backups', 'drivegram_metadata_backup.json');
+        if (fs.existsSync(localBackupFile)) {
+          const backupRaw = fs.readFileSync(localBackupFile, 'utf-8');
+          const backupParsed = JSON.parse(backupRaw);
+          console.warn('[DriveGram Database] Restaurando estado a partir do backup local:', localBackupFile);
+          const restored = deepSanitizeUtf8(backupParsed);
+          this.save(restored, false);
+          return restored;
+        }
+      } catch (restoreErr) {
+        console.error('[DriveGram Database] Falha ao recuperar backup local:', restoreErr);
+      }
     }
     const sanitizedDemo = deepSanitizeUtf8(initialDemoData);
-    this.save(sanitizedDemo);
+    this.save(sanitizedDemo, false);
     return sanitizedDemo;
   }
 
@@ -738,6 +760,7 @@ class Database {
 
   private cloudBackupCallback: (() => void) | null = null;
   private autoBackupDebounceTimer: NodeJS.Timeout | null = null;
+  private localSnapshotDebounceTimer: NodeJS.Timeout | null = null;
   private isWritingBackupSnapshot: boolean = false;
 
   public setCloudBackupCallback(cb: () => void) {
@@ -756,24 +779,38 @@ class Database {
     }
   }
 
+  public scheduleLocalSnapshot(debounceMs = 10000) {
+    if (this.localSnapshotDebounceTimer) {
+      clearTimeout(this.localSnapshotDebounceTimer);
+    }
+    this.localSnapshotDebounceTimer = setTimeout(() => {
+      this.localSnapshotDebounceTimer = null;
+      this.executeAutoBackup(false);
+    }, debounceMs);
+    if (this.localSnapshotDebounceTimer && typeof this.localSnapshotDebounceTimer.unref === 'function') {
+      this.localSnapshotDebounceTimer.unref();
+    }
+  }
+
   public executeAutoBackup(triggerCloudCallback: boolean = true) {
     try {
       const backupDir = path.join(DATA_DIR, 'backups');
       if (!fs.existsSync(backupDir)) {
         fs.mkdirSync(backupDir, { recursive: true });
       }
-      const manifest = this.exportManifest();
       const backupFile = path.join(backupDir, 'drivegram_metadata_backup.json');
-      const payload = JSON.stringify(manifest);
 
       if (!this.isWritingBackupSnapshot) {
         this.isWritingBackupSnapshot = true;
         const tempBackupFile = `${backupFile}.tmp`;
+        const manifest = this.exportManifest();
+        const payload = JSON.stringify(manifest);
         fs.promises
           .writeFile(tempBackupFile, payload, 'utf-8')
           .then(() => fs.promises.rename(tempBackupFile, backupFile))
           .catch((err: any) => {
             console.warn('[DriveGram Auto-Backup] Erro ao gravar snapshot local:', err?.message || err);
+            fs.promises.unlink(tempBackupFile).catch(() => {});
           })
           .finally(() => {
             this.isWritingBackupSnapshot = false;
@@ -814,18 +851,15 @@ class Database {
       }
 
       if (!renamed) {
-        try {
-          fs.copyFileSync(tempFile, DB_FILE);
-        } catch {
-          fs.writeFileSync(DB_FILE, jsonString, 'utf-8');
-        }
+        console.error('[DriveGram Database] Não foi possível realizar rename atômico em DB_FILE; evitando sobrescrita direta para prevenir corrupção.');
+        return;
       }
 
       if (triggerAutoBackup) {
         this.scheduleAutoBackup();
       } else {
-        // Grava apenas o snapshot local sem acionar callback na nuvem
-        this.executeAutoBackup(false);
+        // Debounce do snapshot local para evitar duplicar JSON.stringify de bancos grandes em lote
+        this.scheduleLocalSnapshot();
       }
     } catch (e: any) {
       console.error('[DriveGram Database] Erro ao salvar banco JSON:', e?.message || e);
@@ -5831,7 +5865,9 @@ class Database {
     if (!this.data.settings) {
       this.data.settings = initialDemoData.settings;
     }
-    this.data.settings.metadataRetentionCount = Math.max(1, count || 1);
+    const parsed = Number(count);
+    const safeCount = Number.isFinite(parsed) ? Math.min(50, Math.max(1, Math.floor(parsed))) : 1;
+    this.data.settings.metadataRetentionCount = safeCount;
     this.save(this.data, false);
   }
 

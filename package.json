@@ -1,13 +1,13 @@
 {
   "name": "drivegram",
-  "version": "1.31.4",
+  "version": "1.31.5",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "server": "tsx watch server/index.ts",
+    "server": "node --max-old-space-size=4096 ./node_modules/tsx/dist/cli.mjs watch server/index.ts",
     "start": "concurrently \"npm run server\" \"npm run dev\"",
     "ensure:desktop-node": "node scripts/ensure-desktop-node.js",
     "package:embedded": "node scripts/build-embedded-server.js",

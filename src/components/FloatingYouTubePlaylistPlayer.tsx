@@ -139,7 +139,7 @@ export const FloatingYouTubePlaylistPlayer: React.FC<FloatingYouTubePlaylistPlay
           func: nextState ? 'playVideo' : 'pauseVideo',
           args: []
         }),
-        '*'
+        'https://www.youtube.com'
       );
     } catch (e) {}
   };
@@ -179,6 +179,15 @@ export const FloatingYouTubePlaylistPlayer: React.FC<FloatingYouTubePlaylistPlay
   // YouTube IFrame Player message listener for autoplay & state change
   useEffect(() => {
     const handleWindowMessage = (event: MessageEvent) => {
+      if (
+        event.origin !== 'https://www.youtube.com' &&
+        event.origin !== 'https://www.youtube-nocookie.com'
+      ) {
+        return;
+      }
+      if (iframeRef.current && event.source !== iframeRef.current.contentWindow) {
+        return;
+      }
       try {
         let data = event.data;
         if (typeof data === 'string') {
@@ -226,7 +235,7 @@ export const FloatingYouTubePlaylistPlayer: React.FC<FloatingYouTubePlaylistPlay
       try {
         iframeRef.current?.contentWindow?.postMessage(
           JSON.stringify({ event: 'listening', id: activeEpisode?.id || 'yt-pip-player' }),
-          '*'
+          'https://www.youtube.com'
         );
       } catch (e) {}
     };
@@ -450,7 +459,7 @@ export const FloatingYouTubePlaylistPlayer: React.FC<FloatingYouTubePlaylistPlay
                   try {
                     iframeRef.current?.contentWindow?.postMessage(
                       JSON.stringify({ event: 'listening', id: 'yt-pip-player' }),
-                      '*'
+                      'https://www.youtube.com'
                     );
                   } catch (e) {}
                 }}

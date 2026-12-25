@@ -2,6 +2,7 @@ import os from 'os';
 import http from 'http';
 import dgram from 'dgram';
 import net from 'net';
+import { escapeXml, isLoopbackOrLinkLocalIp, isPrivateOrReservedIp } from './utils/security.js';
 import { execSync } from 'child_process';
 import castv2Pkg from 'castv2-client';
 
@@ -102,7 +103,10 @@ export class CastService {
    */
   public addManualDevice(ip: string, name?: string): CastDevice {
     const cleanIp = ip.trim().replace(/^https?:\/\//, '').split('/')[0].split(':')[0];
-    const id = `manual-${cleanIp.replace(/\./g, '-')}`;
+    if (!net.isIP(cleanIp) || isLoopbackOrLinkLocalIp(cleanIp)) {
+      throw new Error('IP de dispositivo inválido (informe um IPv4/IPv6 válido da rede local)');
+    }
+    const id = `manual-${cleanIp.replace(/[.:]/g, '-')}`;
     const device: CastDevice = {
       id,
       name: name?.trim() || `Smart TV (${cleanIp})`,
@@ -284,11 +288,25 @@ export class CastService {
 
             this.devices.set(devId, dev);
 
-            // Fetch device description XML if location is provided to get friendly name
+            // Fetch device description XML if location matches sender IP on LAN
             if (location && location.startsWith('http')) {
-              fetch(location, { signal: AbortSignal.timeout(1500) })
+              let safeLoc: URL | null = null;
+              try {
+                const locUrl = new URL(location);
+                const locHost = locUrl.hostname.replace(/^\[|\]$/g, '');
+                if (
+                  (locUrl.protocol === 'http:' || locUrl.protocol === 'https:') &&
+                  locHost === rinfo.address &&
+                  !isLoopbackOrLinkLocalIp(locHost) &&
+                  isPrivateOrReservedIp(locHost)
+                ) {
+                  safeLoc = locUrl;
+                }
+              } catch {}
+              if (safeLoc) fetch(safeLoc.toString(), { signal: AbortSignal.timeout(1500), redirect: 'manual' })
                 .then(r => r.text())
                 .then(xml => {
+                  if (xml.length > 256 * 1024) return;
                   const friendlyMatch = xml.match(/<friendlyName>([^<]+)<\/friendlyName>/i);
                   const modelMatch = xml.match(/<modelName>([^<]+)<\/modelName>/i);
                   const controlMatch = xml.match(/<controlURL>([^<]+)<\/controlURL>/i);
@@ -300,12 +318,16 @@ export class CastService {
                     dev.model = modelMatch[1];
                   }
                   if (controlMatch && controlMatch[1]) {
-                    let cUrl = controlMatch[1];
-                    if (!cUrl.startsWith('http')) {
-                      const urlObj = new URL(location);
-                      cUrl = `${urlObj.protocol}//${urlObj.host}${cUrl.startsWith('/') ? '' : '/'}${cUrl}`;
-                    }
-                    dev.avTransportUrl = cUrl;
+                    let cUrl = controlMatch[1].trim();
+                    try {
+                      const resolvedControl = new URL(cUrl, safeLoc!.toString());
+                      if (
+                        (resolvedControl.protocol === 'http:' || resolvedControl.protocol === 'https:') &&
+                        resolvedControl.hostname.replace(/^\[|\]$/g, '') === rinfo.address
+                      ) {
+                        dev.avTransportUrl = resolvedControl.toString();
+                      }
+                    } catch {}
                   }
                   this.devices.set(devId, dev);
                 })
@@ -589,7 +611,13 @@ export class CastService {
     if (lanMediaUrl.startsWith('/')) {
       lanMediaUrl = `http://${localIp}:${serverPort}${lanMediaUrl}`;
     } else if (lanMediaUrl.includes('localhost') || lanMediaUrl.includes('127.0.0.1')) {
-      lanMediaUrl = lanMediaUrl.replace(/localhost|127\.0\.0\.1/, localIp);
+      try {
+        const parsedMedia = new URL(lanMediaUrl);
+        if (parsedMedia.hostname === 'localhost' || parsedMedia.hostname === '127.0.0.1') {
+          parsedMedia.hostname = localIp;
+          lanMediaUrl = parsedMedia.toString();
+        }
+      } catch {}
     }
 
     const tvPlayerUrl = `http://${localIp}:${serverPort}/tv?url=${encodeURIComponent(lanMediaUrl)}&title=${encodeURIComponent(title || 'DriveGram Video')}`;
@@ -623,7 +651,7 @@ export class CastService {
   <s:Body>
     <u:SetAVTransportURI xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
       <InstanceID>0</InstanceID>
-      <CurrentURI>${lanMediaUrl}</CurrentURI>
+      <CurrentURI>${escapeXml(lanMediaUrl)}</CurrentURI>
       <CurrentURIMetaData></CurrentURIMetaData>
     </u:SetAVTransportURI>
   </s:Body>

@@ -32,4 +32,5 @@ echo Pressione Ctrl + C para encerrar o DriveGram quando quiser.
 echo ======================================================
 echo.
 
+set NODE_OPTIONS=--max-old-space-size=4096
 npm start

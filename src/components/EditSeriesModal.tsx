@@ -21,7 +21,12 @@ const PRESET_COVERS = [
   'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=800&auto=format&fit=crop&q=60'
 ];
 
-export const EditSeriesModal: React.FC<EditSeriesModalProps> = ({
+export const EditSeriesModal: React.FC<EditSeriesModalProps> = (props) => {
+  if (!props.isOpen || !props.series) return null;
+  return <EditSeriesModalInner {...props} series={props.series} />;
+};
+
+const EditSeriesModalInner: React.FC<EditSeriesModalProps & { series: NonNullable<EditSeriesModalProps['series']> }> = ({
   isOpen,
   onClose,
   series,
@@ -30,7 +35,6 @@ export const EditSeriesModal: React.FC<EditSeriesModalProps> = ({
   onSave,
   onAddCategory
 }) => {
-  if (!isOpen || !series) return null;
 
   const [title, setTitle] = useState(series.title);
   const [category, setCategory] = useState(series.category || 'Séries de TV');

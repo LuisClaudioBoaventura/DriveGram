@@ -870,12 +870,26 @@ export async function parseYouTubeUrl(rawUrl: string): Promise<YouTubeParsedResu
   // ==========================================
   // CASE 2: CHANNEL / USER
   // ==========================================
-  const isChannelUrl = url.includes('/@') || url.includes('/channel/') || url.includes('/c/') || url.includes('/user/');
-  if (isChannelUrl) {
+  let isSafeYouTubeChannelUrl = false;
+  let parsedChannelUrl: URL | null = null;
+  try {
+    const candidate = new URL(url);
+    const host = candidate.hostname.toLowerCase();
+    const isYtHost = host === 'youtube.com' || host === 'www.youtube.com' || host === 'm.youtube.com';
+    const hasChannelPath = candidate.pathname.includes('/@') || candidate.pathname.includes('/channel/') || candidate.pathname.includes('/c/') || candidate.pathname.includes('/user/');
+    if ((candidate.protocol === 'https:' || candidate.protocol === 'http:') && isYtHost && hasChannelPath) {
+      isSafeYouTubeChannelUrl = true;
+      parsedChannelUrl = candidate;
+    }
+  } catch {}
+  if (isSafeYouTubeChannelUrl && parsedChannelUrl) {
     try {
       // Fetch channel videos tab
-      const targetUrl = url.endsWith('/videos') ? url : `${url.replace(/\/$/, '')}/videos`;
-      const res = await fetch(targetUrl, { headers: fetchHeaders });
+      parsedChannelUrl.pathname = parsedChannelUrl.pathname.endsWith('/videos')
+        ? parsedChannelUrl.pathname
+        : `${parsedChannelUrl.pathname.replace(/\/$/, '')}/videos`;
+      const targetUrl = parsedChannelUrl.toString();
+      const res = await fetch(targetUrl, { headers: fetchHeaders, signal: AbortSignal.timeout(15000) });
       const html = await res.text();
 
       let apiKey = '';

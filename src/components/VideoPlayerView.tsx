@@ -175,7 +175,7 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
     } catch (e) {}
 
     // 3. Fallback final: playlist M3U direta
-    window.open(resolveApiUrl(`/api/stream/${fileId}/playlist.m3u`), '_blank');
+    window.open(resolveApiUrl(`/api/stream/${fileId}/playlist.m3u`), '_blank', 'noopener,noreferrer');
     setExternalPlayerFeedback('✅ Playlist M3U aberta!');
     setTimeout(() => setExternalPlayerFeedback(null), 4000);
   };

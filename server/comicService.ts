@@ -246,70 +246,74 @@ export const comicService = {
       let tempDir: string | null = null;
 
       try {
-        const arrayBuf = toArrayBuffer(fileBuffer);
-        extractor = await createExtractorFromData({ data: arrayBuf, wasmBinary } as any);
-      } catch (dataErr: any) {
-        console.warn('[DriveGram Comic] createExtractorFromData failed, falling back to temp file extraction:', dataErr?.message);
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'drivegram-cbr-'));
-        extractor = await createExtractorFromFile({ filepath: filePath, targetPath: tempDir, wasmBinary } as any);
-      }
-
-      const targetNorm = pagePath.replace(/\\/g, '/').toLowerCase();
-      const targetBase = path.basename(pagePath).toLowerCase();
-
-      // Pass function filter to node-unrar-js Extractor so it doesn't fail on slash differences
-      const extracted = extractor.extract({
-        files: (fileHeader: any) => {
-          const fn = (fileHeader?.name || '').replace(/\\/g, '/').toLowerCase();
-          return fn === targetNorm || path.basename(fn) === targetBase;
-        }
-      });
-
-      const filesList: any[] = [];
-      if (extracted?.files) {
-        for (const f of extracted.files) {
-          if (!f.fileHeader?.flags?.directory) {
-            filesList.push(f);
-          }
-        }
-      }
-
-      // If targeted filter yielded 0, extract all files as fallback
-      if (filesList.length === 0) {
-        console.warn(`[DriveGram Comic] Targeted extraction yielded 0 for "${pagePath}", trying full extraction fallback...`);
         try {
-          const fullExtracted = extractor.extract();
-          if (fullExtracted?.files) {
-            for (const f of fullExtracted.files) {
-              if (!f.fileHeader?.flags?.directory) {
-                filesList.push(f);
-              }
+          const arrayBuf = toArrayBuffer(fileBuffer);
+          extractor = await createExtractorFromData({ data: arrayBuf, wasmBinary } as any);
+        } catch (dataErr: any) {
+          console.warn('[DriveGram Comic] createExtractorFromData failed, falling back to temp file extraction:', dataErr?.message);
+          tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'drivegram-cbr-'));
+          extractor = await createExtractorFromFile({ filepath: filePath, targetPath: tempDir, wasmBinary } as any);
+        }
+
+        const targetNorm = pagePath.replace(/\\/g, '/').toLowerCase();
+        const targetBase = path.basename(pagePath).toLowerCase();
+
+        // Pass function filter to node-unrar-js Extractor so it doesn't fail on slash differences
+        const extracted = extractor.extract({
+          files: (fileHeader: any) => {
+            const fn = (fileHeader?.name || '').replace(/\\/g, '/').toLowerCase();
+            return fn === targetNorm || path.basename(fn) === targetBase;
+          }
+        });
+
+        const filesList: any[] = [];
+        if (extracted?.files) {
+          for (const f of extracted.files) {
+            if (!f.fileHeader?.flags?.directory) {
+              filesList.push(f);
             }
           }
-        } catch (_) {}
-      }
+        }
 
-      const fileData = filesList.find((f: any) => {
-        const name = (f?.fileHeader?.name || '').replace(/\\/g, '/').toLowerCase();
-        return name === targetNorm || path.basename(name) === targetBase;
-      }) || filesList[pageIndex] || filesList[0];
+        // If targeted filter yielded 0, extract all files as fallback
+        if (filesList.length === 0) {
+          console.warn(`[DriveGram Comic] Targeted extraction yielded 0 for "${pagePath}", trying full extraction fallback...`);
+          try {
+            const fullExtracted = extractor.extract();
+            if (fullExtracted?.files) {
+              for (const f of fullExtracted.files) {
+                if (!f.fileHeader?.flags?.directory) {
+                  filesList.push(f);
+                }
+              }
+            }
+          } catch (_) {}
+        }
 
-      if (fileData?.extraction) {
-        pageBuffer = Buffer.from(fileData.extraction);
-      } else if (tempDir) {
-        const candidatePaths = [
-          path.join(tempDir, pagePath),
-          path.join(tempDir, fileData?.fileHeader?.name || pagePath),
-          path.join(tempDir, path.basename(pagePath))
-        ];
-        for (const cp of candidatePaths) {
-          if (fs.existsSync(cp)) {
-            pageBuffer = fs.readFileSync(cp);
-            break;
+        const fileData = filesList.find((f: any) => {
+          const name = (f?.fileHeader?.name || '').replace(/\\/g, '/').toLowerCase();
+          return name === targetNorm || path.basename(name) === targetBase;
+        }) || filesList[pageIndex] || filesList[0];
+
+        if (fileData?.extraction) {
+          pageBuffer = Buffer.from(fileData.extraction);
+        } else if (tempDir) {
+          const candidatePaths = [
+            path.join(tempDir, path.basename(pagePath)),
+            path.join(tempDir, path.basename(fileData?.fileHeader?.name || pagePath)),
+          ];
+          for (const cp of candidatePaths) {
+            const resolved = path.resolve(cp);
+            if (resolved.startsWith(path.resolve(tempDir) + path.sep) && fs.existsSync(resolved)) {
+              pageBuffer = fs.readFileSync(resolved);
+              break;
+            }
           }
         }
-        // Clean up tempDir
-        try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (_) {}
+      } finally {
+        if (tempDir) {
+          try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (_) {}
+        }
       }
 
       if (!pageBuffer || pageBuffer.length === 0) {

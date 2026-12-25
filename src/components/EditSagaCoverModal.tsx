@@ -28,13 +28,17 @@ const PRESET_SAGA_COVERS = [
   'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=800&auto=format&fit=crop&q=60'
 ];
 
-export const EditSagaCoverModal: React.FC<EditSagaCoverModalProps> = ({
+export const EditSagaCoverModal: React.FC<EditSagaCoverModalProps> = (props) => {
+  if (!props.isOpen || !props.saga) return null;
+  return <EditSagaCoverModalInner {...props} saga={props.saga} />;
+};
+
+const EditSagaCoverModalInner: React.FC<EditSagaCoverModalProps & { saga: NonNullable<EditSagaCoverModalProps['saga']> }> = ({
   isOpen,
   onClose,
   saga,
   onSaveCover
 }) => {
-  if (!isOpen || !saga) return null;
 
   const [selectedCover, setSelectedCover] = useState<string>(
     saga.coverImage || saga.movies[0]?.coverImage || PRESET_SAGA_COVERS[0]

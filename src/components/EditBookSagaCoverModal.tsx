@@ -28,13 +28,17 @@ const PRESET_BOOK_SAGA_COVERS = [
   'https://images.unsplash.com/photo-1457369804613-52c61a468e7d?w=800&auto=format&fit=crop&q=60'
 ];
 
-export const EditBookSagaCoverModal: React.FC<EditBookSagaCoverModalProps> = ({
+export const EditBookSagaCoverModal: React.FC<EditBookSagaCoverModalProps> = (props) => {
+  if (!props.isOpen || !props.saga) return null;
+  return <EditBookSagaCoverModalInner {...props} saga={props.saga} />;
+};
+
+const EditBookSagaCoverModalInner: React.FC<EditBookSagaCoverModalProps & { saga: NonNullable<EditBookSagaCoverModalProps['saga']> }> = ({
   isOpen,
   onClose,
   saga,
   onSaveCover
 }) => {
-  if (!isOpen || !saga) return null;
 
   const [selectedCover, setSelectedCover] = useState<string>(
     saga.coverImage || saga.books[0]?.coverImage || PRESET_BOOK_SAGA_COVERS[0]

@@ -214,7 +214,7 @@ export const RecipePlayerView: React.FC<RecipePlayerViewProps> = ({
       }
     } catch {}
 
-    window.open(resolveApiUrl(`/api/stream/${fileId}/playlist.m3u`), '_blank');
+    window.open(resolveApiUrl(`/api/stream/${fileId}/playlist.m3u`), '_blank', 'noopener,noreferrer');
     showTempFeedback('✅ Playlist M3U aberta!');
   };
 

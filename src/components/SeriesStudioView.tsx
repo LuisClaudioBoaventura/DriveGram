@@ -384,6 +384,15 @@ export const SeriesStudioView: React.FC<SeriesStudioViewProps> = ({
   // YouTube IFrame Player message listener for autoplay
   useEffect(() => {
     const handleWindowMessage = (event: MessageEvent) => {
+      if (
+        event.origin !== 'https://www.youtube.com' &&
+        event.origin !== 'https://www.youtube-nocookie.com'
+      ) {
+        return;
+      }
+      if (iframeRef.current && event.source !== iframeRef.current.contentWindow) {
+        return;
+      }
       try {
         let data = event.data;
         if (typeof data === 'string') {
@@ -421,7 +430,7 @@ export const SeriesStudioView: React.FC<SeriesStudioViewProps> = ({
       try {
         iframeRef.current?.contentWindow?.postMessage(
           JSON.stringify({ event: 'listening', id: playingEpisode?.id || 'yt-player' }),
-          '*'
+          'https://www.youtube.com'
         );
       } catch (e) {}
     };
@@ -734,7 +743,7 @@ export const SeriesStudioView: React.FC<SeriesStudioViewProps> = ({
                     try {
                       iframeRef.current?.contentWindow?.postMessage(
                         JSON.stringify({ event: 'listening', id: 'yt-player' }),
-                        '*'
+                        'https://www.youtube.com'
                       );
                     } catch (e) {}
                   }}

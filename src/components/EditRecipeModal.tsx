@@ -36,7 +36,12 @@ interface EditRecipeModalProps {
   onAddCategory?: (category: string) => Promise<void>;
 }
 
-export const EditRecipeModal: React.FC<EditRecipeModalProps> = ({
+export const EditRecipeModal: React.FC<EditRecipeModalProps> = (props) => {
+  if (!props.isOpen || !props.recipe) return null;
+  return <EditRecipeModalInner {...props} recipe={props.recipe} />;
+};
+
+const EditRecipeModalInner: React.FC<EditRecipeModalProps & { recipe: NonNullable<EditRecipeModalProps['recipe']> }> = ({
   isOpen,
   onClose,
   recipe,
@@ -45,7 +50,6 @@ export const EditRecipeModal: React.FC<EditRecipeModalProps> = ({
   onSave,
   onAddCategory
 }) => {
-  if (!isOpen || !recipe) return null;
 
   const [title, setTitle] = useState(recipe.title);
   const [author, setAuthor] = useState(recipe.author || '');

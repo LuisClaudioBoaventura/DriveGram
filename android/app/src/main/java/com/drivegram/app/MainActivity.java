@@ -321,6 +321,11 @@ public class MainActivity extends BridgeActivity {
 
     public void startApkDownload(String apkUrl, String versionName) {
         try {
+            if (apkUrl == null || !apkUrl.startsWith("https://github.com/LuisClaudioBoaventura/DriveGram/releases/download/")) {
+                Log.w(TAG, "Blocked untrusted APK update URL: " + apkUrl);
+                Toast.makeText(this, "URL de atualização não autorizada", Toast.LENGTH_LONG).show();
+                return;
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 if (!getPackageManager().canRequestPackageInstalls()) {
                     Toast.makeText(this, "Autorize a instalação de fontes desconhecidas para atualizar", Toast.LENGTH_LONG).show();
@@ -369,7 +374,27 @@ public class MainActivity extends BridgeActivity {
                             context.unregisterReceiver(this);
                         } catch (Exception ignored) {}
 
-                        promptInstallApk(apkFile);
+                        boolean succeeded = false;
+                        try {
+                            DownloadManager.Query query = new DownloadManager.Query();
+                            query.setFilterById(downloadId);
+                            try (android.database.Cursor cursor = downloadManager.query(query)) {
+                                if (cursor != null && cursor.moveToFirst()) {
+                                    int statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS);
+                                    if (statusIdx >= 0 && cursor.getInt(statusIdx) == DownloadManager.STATUS_SUCCESSFUL) {
+                                        succeeded = true;
+                                    }
+                                }
+                            }
+                        } catch (Exception qe) {
+                            Log.w(TAG, "Could not verify download status: " + qe.getMessage());
+                        }
+
+                        if (succeeded) {
+                            promptInstallApk(apkFile);
+                        } else {
+                            Toast.makeText(context, "Falha ao baixar a atualização. Tente novamente.", Toast.LENGTH_LONG).show();
+                        }
                     }
                 }
             };

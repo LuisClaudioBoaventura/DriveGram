@@ -79,6 +79,10 @@ class TelegramService {
   private uploadSenderPool: any[] = [];
   private uploadPoolRoundRobin: number = 0;
   private uploadPoolIdleTimer: NodeJS.Timeout | null = null;
+  private ensureClientPromise: Promise<TelegramClient | null> | null = null;
+  private initClientPromise: Promise<boolean> | null = null;
+  private ensurePoolPromise: Promise<number> | null = null;
+  private streamCacheEpoch = new Map<number, number>();
 
   // ---- FileLocation Cache ----
   // Avoids calling getMessages() on every Range HTTP request (a major cause of buffering).
@@ -158,6 +162,7 @@ class TelegramService {
   }
 
   public evictStreamChunkCacheForMessage(messageId: number): void {
+    this.streamCacheEpoch.set(messageId, (this.streamCacheEpoch.get(messageId) || 0) + 1);
     const prefix = `${messageId}:`;
     for (const k of this.streamChunkCache.keys()) {
       if (k.startsWith(prefix)) {
@@ -194,7 +199,9 @@ class TelegramService {
     if (inFlight) return inFlight;
 
     // 3. Initiate new fetch
-    const fetchPromise = (async () => {
+    const epochAtStart = this.streamCacheEpoch.get(messageId) || 0;
+    let fetchPromise: Promise<Buffer | null> | null = null;
+    fetchPromise = (async () => {
       try {
         const req = new Api.upload.GetFile({
           precise: true,
@@ -212,7 +219,10 @@ class TelegramService {
         }
 
         const chunkBuf: Buffer = result.bytes;
-        this.putCachedStreamChunk(key, chunkBuf);
+        // Só grava no cache se não houve evicção durante o download
+        if ((this.streamCacheEpoch.get(messageId) || 0) === epochAtStart) {
+          this.putCachedStreamChunk(key, chunkBuf);
+        }
         return chunkBuf;
       } catch (err: any) {
         if (err.errorMessage === 'FILEREF_UPGRADE_NEEDED' || err.name === 'FileMigrateError') {
@@ -220,7 +230,9 @@ class TelegramService {
         }
         throw err;
       } finally {
-        this.inFlightStreamChunks.delete(key);
+        if (fetchPromise && this.inFlightStreamChunks.get(key) === fetchPromise) {
+          this.inFlightStreamChunks.delete(key);
+        }
       }
     })();
 
@@ -253,13 +265,32 @@ class TelegramService {
       this.apiId = settings.telegramApiId ? parseInt(settings.telegramApiId, 10) : DEFAULT_API_ID;
       this.apiHash = settings.telegramApiHash || DEFAULT_API_HASH;
       this.stringSession = new StringSession(settings.telegramSession);
-      this.initClient().catch(err => {
-        console.warn('Could not auto-restore Telegram session:', err.message);
-      });
+      this.initClientPromise = this.initClient()
+        .catch(err => {
+          console.warn('Could not auto-restore Telegram session:', err.message);
+          return false;
+        })
+        .finally(() => {
+          this.initClientPromise = null;
+        });
     }
   }
 
   public async ensureClient(): Promise<TelegramClient | null> {
+    if (this.ensureClientPromise) {
+      return this.ensureClientPromise;
+    }
+    this.ensureClientPromise = this.ensureClientInternal().finally(() => {
+      this.ensureClientPromise = null;
+    });
+    return this.ensureClientPromise;
+  }
+
+  private async ensureClientInternal(): Promise<TelegramClient | null> {
+    if (this.initClientPromise) {
+      await this.initClientPromise.catch(() => {});
+    }
+
     const settings = db.getData().settings;
     if (!settings.telegramSession) {
       this.authState.isConnected = false;
@@ -273,40 +304,46 @@ class TelegramService {
       return this.client;
     }
 
-
     // If client exists but disconnected, try connecting
-    if (this.client) {
+    const previousClient = this.client;
+    if (previousClient) {
       try {
-        this.patchClientSenders(this.client);
-        await this.client.connect();
-        if (await this.client.isUserAuthorized()) {
+        this.patchClientSenders(previousClient);
+        await previousClient.connect();
+        if (await previousClient.isUserAuthorized()) {
           this.authState.isConnected = true;
-          return this.client;
+          this.setupRealtimeListener(previousClient);
+          return previousClient;
         }
       } catch (err: any) {
         console.warn('[DriveGram Telegram] Existing client reconnect failed, creating fresh instance...', err.message);
       }
     }
 
-    // Recreate client from stored session
+    // Recreate client from stored session (only disconnect previousClient after replacement succeeds)
     try {
       this.apiId = settings.telegramApiId ? parseInt(settings.telegramApiId, 10) : DEFAULT_API_ID;
       this.apiHash = settings.telegramApiHash || DEFAULT_API_HASH;
       this.stringSession = new StringSession(settings.telegramSession);
-      this.client = new TelegramClient(this.stringSession, this.apiId, this.apiHash, {
+      const nextClient = new TelegramClient(this.stringSession, this.apiId, this.apiHash, {
         connectionRetries: 5,
         useWSS: true,
       });
-      this.client.setLogLevel('none' as any);
-      this.client.onError = async (err: any) => {
+      nextClient.setLogLevel('none' as any);
+      nextClient.onError = async (err: any) => {
         if (err?.message === 'TIMEOUT' || err?.message?.includes('TIMEOUT')) return;
         console.warn('[DriveGram Telegram Client]', err?.message || err);
       };
-      this.patchClientSenders(this.client);
-      await this.client.connect();
-      const isAuth = await this.client.isUserAuthorized();
+      this.patchClientSenders(nextClient);
+      await nextClient.connect();
+      const isAuth = await nextClient.isUserAuthorized();
       if (isAuth) {
-        const me = await this.client.getMe() as any;
+        this.client = nextClient;
+        this.isRealtimeListenerActive = false;
+        if (previousClient && previousClient !== nextClient) {
+          previousClient.disconnect().catch(() => {});
+        }
+        const me = await nextClient.getMe() as any;
         this.authState = {
           isConnected: true,
           phone: me.phone,
@@ -318,10 +355,11 @@ class TelegramService {
           totalSavedFiles: db.getAllFiles().length,
           storageUsedBytes: db.getAllFiles().reduce((acc, f) => acc + (f.size || 0), 0)
         };
-        this.setupRealtimeListener(this.client);
-        return this.client;
+        this.setupRealtimeListener(nextClient);
+        return nextClient;
       } else {
         console.warn('[DriveGram Telegram] Session is not authorized.');
+        await nextClient.disconnect().catch(() => {});
         this.authState.isConnected = false;
         return null;
       }
@@ -409,7 +447,7 @@ class TelegramService {
           }
           const timer = setTimeout(() => {
             releaseMap.delete(dcId);
-            const pendingCount = sender?._pendingState?.values?.()?.length || 0;
+            const pendingCount = sender?._pendingState?.size || 0;
             if (this.isUploadingFile || this.inFlightDownloads.size > 0 || pendingCount > 0) {
               scheduleSafeRelease();
               return;
@@ -456,6 +494,16 @@ class TelegramService {
    * para uploads paralelos de múltiplos workers sem sobrecarregar ou bloquear o `_sender` principal.
    */
   private async ensureUploadSenderPool(client: TelegramClient, desiredCount: number): Promise<number> {
+    if (this.ensurePoolPromise) {
+      return this.ensurePoolPromise;
+    }
+    this.ensurePoolPromise = this.ensureUploadSenderPoolInternal(client, desiredCount).finally(() => {
+      this.ensurePoolPromise = null;
+    });
+    return this.ensurePoolPromise;
+  }
+
+  private async ensureUploadSenderPoolInternal(client: TelegramClient, desiredCount: number): Promise<number> {
     if (this.uploadPoolIdleTimer) {
       clearTimeout(this.uploadPoolIdleTimer);
       this.uploadPoolIdleTimer = null;
@@ -466,10 +514,16 @@ class TelegramService {
       return 1;
     }
 
-    // Filtra apenas conexões do pool que continuam ativas
-    this.uploadSenderPool = this.uploadSenderPool.filter(
-      (s) => s && typeof s.isConnected === 'function' && s.isConnected()
-    );
+    // Filtra apenas conexões do pool que continuam ativas e desconecta as mortas
+    const alive: any[] = [];
+    for (const s of this.uploadSenderPool) {
+      if (s && typeof s.isConnected === 'function' && s.isConnected()) {
+        alive.push(s);
+      } else {
+        try { s?.disconnect?.(); } catch (_) {}
+      }
+    }
+    this.uploadSenderPool = alive;
 
     const needed = Math.max(0, desiredCount - this.uploadSenderPool.length);
     if (needed > 0) {
@@ -561,7 +615,6 @@ class TelegramService {
 
   private setupRealtimeListener(client: TelegramClient) {
     if (this.isRealtimeListenerActive) return;
-    this.isRealtimeListenerActive = true;
 
     try {
       client.addEventHandler(async (event: any) => {
@@ -617,6 +670,7 @@ class TelegramService {
         }
       }, new NewMessage({ chats: ['me'] }));
 
+      this.isRealtimeListenerActive = true;
       console.log('[DriveGram Real-Time Push] Escuta de eventos em tempo real ativada nas Mensagens Salvas.');
     } catch (listenerErr: any) {
       console.warn('[DriveGram Real-Time Push] Falha ao registrar escuta de eventos:', listenerErr?.message || listenerErr);
@@ -2232,6 +2286,8 @@ class TelegramService {
         let currentOffset = alignedStart;
         let skipped = 0;
         let bytesSent = 0;
+        let migrateAttempts = 0;
+        let floodAttempts = 0;
         let sender = dcId ? await client.getSender(dcId) : undefined;
 
         while (bytesSent < contentLength) {
@@ -2264,10 +2320,23 @@ class TelegramService {
               break; // EOF
             }
           } catch (invokeErr: any) {
+            const floodWaitSec = Number(invokeErr?.seconds || 0);
+            if (
+              (invokeErr?.errorMessage === 'FLOOD' || String(invokeErr?.message || '').includes('FLOOD_WAIT')) &&
+              floodWaitSec > 0 &&
+              floodAttempts < 3
+            ) {
+              floodAttempts++;
+              const waitMs = Math.min(floodWaitSec * 1000, 30000);
+              console.warn(`[DriveGram Direct Stream] FLOOD_WAIT ${floodWaitSec}s for msg ${messageId} (tentativa ${floodAttempts}/3). Aguardando ${waitMs}ms...`);
+              await new Promise(r => setTimeout(r, waitMs));
+              continue;
+            }
             if (invokeErr.errorMessage === 'FILEREF_UPGRADE_NEEDED' || invokeErr.name === 'FileMigrateError') {
               // Invalidate the cache: fileReference is stale and needs to be refreshed
               this.evictFileLocationCache(messageId);
-              if (invokeErr.newDc) {
+              if (invokeErr.newDc && migrateAttempts < 3) {
+                migrateAttempts++;
                 sender = await client.getSender(invokeErr.newDc);
                 continue;
               }

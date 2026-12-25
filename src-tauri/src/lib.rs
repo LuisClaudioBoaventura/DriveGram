@@ -43,14 +43,22 @@ fn open_logs_folder(app: AppHandle) -> Result<String, String> {
     Ok(data_dir.to_string_lossy().to_string())
 }
 
+fn is_allowed_http_url(url: &str) -> bool {
+    let trimmed = url.trim().to_ascii_lowercase();
+    trimmed.starts_with("https://") || trimmed.starts_with("http://")
+}
+
 #[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
+    if !is_allowed_http_url(&url) {
+        return Err("Apenas URLs HTTP/HTTPS são permitidas".to_string());
+    }
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let _ = Command::new("cmd")
-            .args(["/c", "start", "", &url])
+        let _ = Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", url.trim()])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| e.to_string())?;
@@ -58,9 +66,9 @@ fn open_external_url(url: String) -> Result<(), String> {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = Command::new("open")
-            .arg(&url)
+            .arg(url.trim())
             .spawn()
-            .or_else(|_| Command::new("xdg-open").arg(&url).spawn())
+            .or_else(|_| Command::new("xdg-open").arg(url.trim()).spawn())
             .map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -68,6 +76,16 @@ fn open_external_url(url: String) -> Result<(), String> {
 
 #[tauri::command]
 fn open_in_external_player(url: String, title: String) -> Result<bool, String> {
+    if !is_allowed_http_url(&url) {
+        return Err("Apenas URLs HTTP/HTTPS são permitidas".to_string());
+    }
+    let clean_url = url.trim();
+    let safe_title: String = title
+        .chars()
+        .filter(|c| *c != '\r' && *c != '\n')
+        .take(180)
+        .collect();
+
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -81,8 +99,8 @@ fn open_in_external_player(url: String, title: String) -> Result<bool, String> {
         for vlc in vlc_candidates {
             if vlc.exists() {
                 let res = Command::new(&vlc)
-                    .arg(&url)
-                    .arg(format!("--meta-title={}", &title))
+                    .arg(clean_url)
+                    .arg(format!("--meta-title={}", &safe_title))
                     .creation_flags(CREATE_NO_WINDOW)
                     .spawn();
                 if res.is_ok() {
@@ -94,10 +112,10 @@ fn open_in_external_player(url: String, title: String) -> Result<bool, String> {
         // Fallback: create temporary .m3u playlist and launch with default system player
         let temp_dir = std::env::temp_dir();
         let m3u_path = temp_dir.join("drivegram_stream.m3u");
-        let m3u_content = format!("#EXTM3U\n#EXTINF:-1,{}\n{}\n", title, url);
+        let m3u_content = format!("#EXTM3U\n#EXTINF:-1,{}\n{}\n", safe_title, clean_url);
         if fs::write(&m3u_path, m3u_content).is_ok() {
-            let res = Command::new("cmd")
-                .args(["/c", "start", "", &m3u_path.to_string_lossy()])
+            let res = Command::new("explorer.exe")
+                .arg(&m3u_path)
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn();
             if res.is_ok() {
@@ -105,9 +123,9 @@ fn open_in_external_player(url: String, title: String) -> Result<bool, String> {
             }
         }
 
-        // Last fallback: start URL directly
-        let _ = Command::new("cmd")
-            .args(["/c", "start", "", &url])
+        // Last fallback: open URL directly via protocol handler (no cmd.exe shell)
+        let _ = Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", clean_url])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| e.to_string())?;
@@ -116,9 +134,9 @@ fn open_in_external_player(url: String, title: String) -> Result<bool, String> {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = Command::new("open")
-            .arg(&url)
+            .arg(clean_url)
             .spawn()
-            .or_else(|_| Command::new("xdg-open").arg(&url).spawn())
+            .or_else(|_| Command::new("xdg-open").arg(clean_url).spawn())
             .map_err(|e| e.to_string())?;
         Ok(true)
     }
@@ -131,6 +149,7 @@ fn stop_backend_server(app: AppHandle) -> Result<bool, String> {
             if let Some(mut child) = lock.take() {
                 log::info!("DriveGram: stop_backend_server command invoked. Killing child PID {}", child.id());
                 let _ = child.kill();
+                let _ = child.wait();
                 return Ok(true);
             }
         }
@@ -381,6 +400,7 @@ pub fn run() {
                     if let Ok(mut lock) = state.server_child.lock() {
                         if let Some(mut child) = lock.take() {
                             let _ = child.kill();
+                            let _ = child.wait();
                         }
                     }
                 }
