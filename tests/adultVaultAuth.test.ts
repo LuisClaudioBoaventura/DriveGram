@@ -244,4 +244,19 @@ describe('integration: embedded server security & Red Locker auth', () => {
     });
     assert.equal(saveInvalid.status, 400);
   });
+
+  it('validates /api/system/open-url, update allowlist, and storage-paths', async () => {
+    const pathsRes = await httpRequest('GET', '/api/system/storage-paths');
+    assert.equal(pathsRes.status, 200);
+    const badUrl = await httpRequest('POST', '/api/system/open-url', {
+      headers: { 'Content-Type': 'application/json' },
+      body: { url: 'javascript:alert(1)' }
+    });
+    assert.equal(badUrl.status, 400);
+    const badUpdate = await httpRequest('POST', '/api/system/download-and-run-update', {
+      headers: { 'Content-Type': 'application/json' },
+      body: { downloadUrl: 'https://evil.example.com/DriveGram.exe', version: '1.99.0' }
+    });
+    assert.equal(badUpdate.status, 400);
+  });
 });
