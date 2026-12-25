@@ -208,4 +208,19 @@ describe('integration: embedded server security & Red Locker auth', () => {
     }
     assert.deepEqual(statuses, [401, 401, 401, 401, 401, 429]);
   });
+
+  it('serves escaped /tv player, /tv/mirror, and /api/cast/network-ip', async () => {
+    const ipRes = await httpRequest('GET', '/api/cast/network-ip');
+    assert.equal(ipRes.status, 200);
+    const ipJson = JSON.parse(ipRes.body);
+    assert.ok(ipJson.ip && ipJson.port);
+
+    const tvRes = await httpRequest('GET', '/tv?title=%3Cscript%3Ealert(1)%3C%2Fscript%3E');
+    assert.equal(tvRes.status, 200);
+    assert.equal(tvRes.body.includes('<script>alert(1)</script>'), false);
+    assert.equal(tvRes.body.includes('&lt;script&gt;alert(1)&lt;/script&gt;'), true);
+
+    const mirrorRes = await httpRequest('GET', '/tv/mirror');
+    assert.equal(mirrorRes.status, 200);
+  });
 });
