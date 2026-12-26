@@ -22,7 +22,7 @@
     "clean:desktop": "cargo clean --manifest-path src-tauri/Cargo.toml",
     "clean:android": "cd android && gradlew clean && cd ..",
     "clean": "npm run clean:desktop && npm run clean:android",
-    "test:unit": "node --import tsx --test tests/security.test.ts tests/coversStore.test.ts tests/cast.test.ts tests/integrity.test.ts tests/streamPlayback.test.ts tests/comicService.test.ts tests/database.test.ts tests/dbTextUtils.test.ts",
+    "test:unit": "node --import tsx --test tests/security.test.ts tests/coversStore.test.ts tests/cast.test.ts tests/integrity.test.ts tests/streamPlayback.test.ts tests/comicService.test.ts tests/database.test.ts tests/dbTextUtils.test.ts tests/vaultCrypto.test.ts",
     "test:integration": "node --import tsx --test tests/adultVaultAuth.test.ts",
     "test": "npm run test:unit && npm run test:integration",
     "test:smoke": "node scripts/test-server-smoke.js",
