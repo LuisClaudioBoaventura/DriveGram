@@ -131,7 +131,7 @@ export const EpubReader: React.FC<EpubReaderProps> = ({ file }) => {
 
       try {
         if (!viewerRef.current) return;
-        viewerRef.current.innerHTML = '';
+        viewerRef.current.replaceChildren();
 
         // Fetch binary data directly to ensure clean zip extraction in memory
         const res = await fetch(streamUrl, { signal: abortController.signal });
