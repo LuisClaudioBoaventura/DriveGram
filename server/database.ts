@@ -45,6 +45,11 @@ import {
   getCoversStats,
   pruneOrphanCovers as pruneOrphanCoversOnDisk,
 } from './coversStore.js';
+import {
+  findTelegramMessageIdCollisions,
+  wouldCauseTelegramMessageIdCollision,
+  type TelegramMessageIdCollision,
+} from './utils/integrity.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -295,6 +300,23 @@ class Database {
     this.deduplicateFolders();
     this.deduplicateDuplicateFilesAndMedia();
     this.ensureDefaultLibraryFolders();
+    this.auditTelegramMessageIdCollisions();
+  }
+
+  public getTelegramMessageIdCollisions(): TelegramMessageIdCollision[] {
+    return findTelegramMessageIdCollisions(this.data.files || []);
+  }
+
+  private auditTelegramMessageIdCollisions(): void {
+    const collisions = this.getTelegramMessageIdCollisions();
+    for (const collision of collisions) {
+      const summary = collision.files
+        .map((f) => `${f.name} (${f.type}, ${f.size} bytes, id=${f.id})`)
+        .join(' <-> ');
+      console.warn(
+        `[DriveGram Integrity Warning] Colisão de telegramMeta.messageId=${collision.messageId} (${collision.reason}): ${summary}`
+      );
+    }
   }
 
   private load(): DatabaseSchema {
@@ -5676,14 +5698,43 @@ class Database {
 
       const localFile = localFileMap.get(rFile.id);
       if (!localFile) {
+        if (rFile.telegramMeta?.messageId) {
+          const conflicting = wouldCauseTelegramMessageIdCollision(
+            this.data.files,
+            rFile,
+            rFile.telegramMeta.messageId
+          );
+          if (conflicting) {
+            console.warn(
+              `[DriveGram Reconcile] Ignorando vínculo messageId=${rFile.telegramMeta.messageId} no arquivo remoto "${rFile.name}" (${rFile.size} bytes) por colisão com "${conflicting.name}" (${conflicting.size} bytes).`
+            );
+            const sanitizedRemote = { ...rFile, telegramMeta: undefined };
+            this.data.files.push(sanitizedRemote);
+            localFileMap.set(sanitizedRemote.id, sanitizedRemote);
+            addedFiles++;
+            updated = true;
+            continue;
+          }
+        }
         this.data.files.push(rFile);
         localFileMap.set(rFile.id, rFile);
         addedFiles++;
         updated = true;
       } else {
         if (rFile.telegramMeta?.messageId && !localFile.telegramMeta?.messageId) {
-          localFile.telegramMeta = rFile.telegramMeta;
-          updated = true;
+          const conflicting = wouldCauseTelegramMessageIdCollision(
+            this.data.files,
+            localFile,
+            rFile.telegramMeta.messageId
+          );
+          if (conflicting) {
+            console.warn(
+              `[DriveGram Reconcile] Ignorando vínculo messageId=${rFile.telegramMeta.messageId} para "${localFile.name}" (${localFile.size} bytes) por colisão com "${conflicting.name}" (${conflicting.size} bytes).`
+            );
+          } else {
+            localFile.telegramMeta = rFile.telegramMeta;
+            updated = true;
+          }
         }
       }
     }
