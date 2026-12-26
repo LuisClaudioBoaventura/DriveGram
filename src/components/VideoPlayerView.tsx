@@ -10,6 +10,13 @@ import { GenerateMarkersModal } from './GenerateMarkersModal.js';
 import { CastModal } from './CastModal.js';
 import { MarqueeTitle } from './MarqueeTitle.js';
 import { resolveApiUrl } from '../utils/mobileBridge.js';
+import {
+  MAX_STREAM_RETRY_ATTEMPTS,
+  buildCacheBustedStreamUrl,
+  computeSafeResumePosition,
+  getStreamRetryDelayMs,
+  normalizePendingResume,
+} from '../utils/streamPlayback.js';
 import { isYouTubeVideoUrl, saveYouTubeVideoToTelegram, YouTubeSaveProgress } from '../utils/youtubeTelegramSave.js';
 import { captureVideoMidFrame } from '../utils/videoFrameCapture.js';
 
@@ -201,9 +208,7 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
     hasPlayedRef.current = false;
     retryCountRef.current = 0;
     setStreamError(null);
-    pendingResumeRef.current = (video.lastPositionSeconds && Number.isFinite(video.lastPositionSeconds) && video.lastPositionSeconds > 5)
-      ? video.lastPositionSeconds
-      : null;
+    pendingResumeRef.current = normalizePendingResume(video.lastPositionSeconds);
 
     if (retryTimerRef.current) {
       clearTimeout(retryTimerRef.current);
@@ -211,9 +216,9 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
     }
 
     if (videoRef.current && videoRef.current.readyState >= 1 && pendingResumeRef.current) {
-      const dur = videoRef.current.duration;
-      if (Number.isFinite(dur) && dur > 0 && pendingResumeRef.current < dur - 5) {
-        videoRef.current.currentTime = pendingResumeRef.current;
+      const safePos = computeSafeResumePosition(pendingResumeRef.current, videoRef.current.duration);
+      if (safePos !== null && safePos > 0) {
+        videoRef.current.currentTime = safePos;
       }
       pendingResumeRef.current = null;
     }
@@ -814,15 +819,12 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
                 if (!el) return;
                 const target = pendingResumeRef.current;
                 pendingResumeRef.current = null;
-                if (target && Number.isFinite(target) && target > 0) {
-                  const dur = el.duration;
-                  // Protege contra lastPositionSeconds corrompido ou além da duração do vídeo (ex: 238353s)
-                  if (Number.isFinite(dur) && dur > 0 && target < dur - 5) {
-                    el.currentTime = target;
-                  } else if (Number.isFinite(dur) && dur > 0 && target >= dur - 5) {
-                    console.warn(`[VideoPlayer] Posição salva (${target}s) excede a duração (${Math.round(dur)}s). Iniciando do início.`);
-                    el.currentTime = 0;
+                const safePos = computeSafeResumePosition(target, el.duration);
+                if (safePos !== null) {
+                  if (safePos === 0 && target && target > 0) {
+                    console.warn(`[VideoPlayer] Posição salva (${target}s) excede a duração (${Math.round(el.duration)}s). Iniciando do início.`);
                   }
+                  el.currentTime = safePos;
                 }
               }}
               onPlay={() => setIsPlaying(true)}
@@ -858,19 +860,20 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
                 const el = videoRef.current;
                 if (!el) return;
 
-                if (hasPlayedRef.current && retryCountRef.current < 3) {
+                const delayMs = hasPlayedRef.current
+                  ? getStreamRetryDelayMs(retryCountRef.current, MAX_STREAM_RETRY_ATTEMPTS)
+                  : null;
+                if (delayMs !== null) {
                   const attempt = retryCountRef.current;
                   retryCountRef.current += 1;
-                  const delayMs = 1500 * Math.pow(2, attempt);
                   const savedTime = el.currentTime;
-                  console.warn(`[VideoPlayer] Stream interrompido (tentativa ${attempt + 1}/3), reconectando em ${delayMs}ms...`);
+                  console.warn(`[VideoPlayer] Stream interrompido (tentativa ${attempt + 1}/${MAX_STREAM_RETRY_ATTEMPTS}), reconectando em ${delayMs}ms...`);
                   retryTimerRef.current = setTimeout(() => {
                     const v = videoRef.current;
                     if (!v) return;
                     const baseSrc = resolveApiUrl(`/api/stream/${videoFile?.id || video.fileId}`);
-                    const sep = baseSrc.includes('?') ? '&' : '?';
                     pendingResumeRef.current = savedTime > 0 ? savedTime : null;
-                    v.src = `${baseSrc}${sep}_t=${Date.now()}`;
+                    v.src = buildCacheBustedStreamUrl(baseSrc);
                     v.load();
                     v.play().catch(() => {});
                   }, delayMs);

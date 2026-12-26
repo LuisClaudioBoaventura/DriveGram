@@ -36,6 +36,13 @@ import { VideoDownloadModal } from './VideoDownloadModal.js';
 import { CastModal } from './CastModal.js';
 import { MarqueeTitle } from './MarqueeTitle.js';
 import { resolveApiUrl } from '../utils/mobileBridge.js';
+import {
+  MAX_STREAM_RETRY_ATTEMPTS,
+  buildCacheBustedStreamUrl,
+  computeSafeResumePosition,
+  getStreamRetryDelayMs,
+  normalizePendingResume,
+} from '../utils/streamPlayback.js';
 import { captureVideoMidFrame } from '../utils/videoFrameCapture.js';
 import { appendAdultVaultToken } from '../hooks/useAdultVault.js';
 
@@ -137,9 +144,7 @@ export const AdultPlayerView: React.FC<AdultPlayerViewProps> = ({
     hasPlayedRef.current = false;
     retryCountRef.current = 0;
     setStreamError(null);
-    pendingResumeRef.current = (video.lastPositionSeconds && video.lastPositionSeconds > 5)
-      ? video.lastPositionSeconds
-      : null;
+    pendingResumeRef.current = normalizePendingResume(video.lastPositionSeconds);
 
     if (retryTimerRef.current) {
       clearTimeout(retryTimerRef.current);
@@ -147,7 +152,10 @@ export const AdultPlayerView: React.FC<AdultPlayerViewProps> = ({
     }
 
     if (videoRef.current && pendingResumeRef.current && videoRef.current.readyState >= 1) {
-      videoRef.current.currentTime = pendingResumeRef.current;
+      const safePos = computeSafeResumePosition(pendingResumeRef.current, videoRef.current.duration);
+      if (safePos !== null) {
+        videoRef.current.currentTime = safePos;
+      }
       pendingResumeRef.current = null;
     }
 
@@ -431,9 +439,16 @@ export const AdultPlayerView: React.FC<AdultPlayerViewProps> = ({
                   preload="auto"
                   playsInline
                   onLoadedMetadata={() => {
-                    if (videoRef.current && pendingResumeRef.current && pendingResumeRef.current > 5) {
-                      videoRef.current.currentTime = pendingResumeRef.current;
-                      pendingResumeRef.current = null;
+                    const el = videoRef.current;
+                    if (!el) return;
+                    const target = pendingResumeRef.current;
+                    pendingResumeRef.current = null;
+                    const safePos = computeSafeResumePosition(target, el.duration);
+                    if (safePos !== null) {
+                      if (safePos === 0 && target && target > 0) {
+                        console.warn(`[AdultPlayer] Posição salva (${target}s) excede a duração (${Math.round(el.duration)}s). Iniciando do início.`);
+                      }
+                      el.currentTime = safePos;
                     }
                   }}
                   onTimeUpdate={handleTimeUpdate}
@@ -467,20 +482,20 @@ export const AdultPlayerView: React.FC<AdultPlayerViewProps> = ({
                     if (!videoEl) return;
 
                     // Só reconecta automaticamente se o stream realmente já estava tocando
-                    // e com limite de 3 tentativas + backoff exponencial para evitar loop infinito
-                    if (hasPlayedRef.current && retryCountRef.current < 3) {
+                    // e com limite de tentativas + backoff exponencial para evitar loop infinito
+                    const delayMs = hasPlayedRef.current
+                      ? getStreamRetryDelayMs(retryCountRef.current, MAX_STREAM_RETRY_ATTEMPTS)
+                      : null;
+                    if (delayMs !== null) {
                       const attempt = retryCountRef.current;
                       retryCountRef.current += 1;
-                      const delayMs = 1500 * Math.pow(2, attempt);
                       const savedTime = videoEl.currentTime;
-                      console.warn(`[AdultPlayer] Stream interrompido (tentativa ${attempt + 1}/3), reconectando em ${delayMs}ms...`);
+                      console.warn(`[AdultPlayer] Stream interrompido (tentativa ${attempt + 1}/${MAX_STREAM_RETRY_ATTEMPTS}), reconectando em ${delayMs}ms...`);
                       retryTimerRef.current = setTimeout(() => {
                         const el = videoRef.current;
                         if (!el) return;
-                        const baseSrc = streamUrl.split(/[?&]_t=/)[0];
-                        const sep = baseSrc.includes('?') ? '&' : '?';
                         pendingResumeRef.current = savedTime > 0 ? savedTime : null;
-                        el.src = `${baseSrc}${sep}_t=${Date.now()}`;
+                        el.src = buildCacheBustedStreamUrl(streamUrl);
                         el.load();
                         el.play().catch(() => {});
                       }, delayMs);
