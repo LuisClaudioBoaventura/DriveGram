@@ -103,7 +103,10 @@ export function App() {
   const recipes = useRecipes();
   const series = useSeries();
   const audioShows = useAudioShows();
-  const adultVault = useAdultVault();
+  const onAdultVaultAutoLockRef = useRef<() => void>();
+  const adultVault = useAdultVault({
+    onAutoLock: () => onAdultVaultAutoLockRef.current?.(),
+  });
 
   // Escuta o evento global de metadados atualizados para sincronizar instantaneamente todas as bibliotecas da interface
   const handleGlobalMetadataUpdatedRef = useRef<() => void>();
@@ -264,6 +267,25 @@ export function App() {
       setToast(prev => (prev?.id === id ? null : prev));
     }, 4000);
   };
+
+  onAdultVaultAutoLockRef.current = () => {
+    setSelectedAdultVideoForView(null);
+    if (fs.currentFolderId && isRedLockerFolder(fs.currentFolderId, fs.allFolders)) {
+      fs.setCurrentFolderId(null);
+    }
+    showToast('🔒 Red Locker bloqueado automaticamente por inatividade.', 'info');
+  };
+
+  useEffect(() => {
+    if (!adultVault.isUnlocked) {
+      if (selectedAdultVideoForView) {
+        setSelectedAdultVideoForView(null);
+      }
+      if (fs.currentFolderId && isRedLockerFolder(fs.currentFolderId, fs.allFolders)) {
+        fs.setCurrentFolderId(null);
+      }
+    }
+  }, [adultVault.isUnlocked, selectedAdultVideoForView, fs.currentFolderId, fs.allFolders]);
 
   // Drag and Drop support
   const [isDragging, setIsDragging] = useState(false);

@@ -423,6 +423,7 @@ export const AdultPlayerView: React.FC<AdultPlayerViewProps> = ({
                 <video
                   ref={videoRef}
                   key={activeMediaId}
+                  data-adult-vault-video="true"
                   src={streamUrl}
                   crossOrigin="anonymous"
                   controls

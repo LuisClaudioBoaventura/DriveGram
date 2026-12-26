@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { AdultVideo, AdultPerformer } from '../types/index.js';
 import { captureVideoMidFrame } from '../utils/videoFrameCapture.js';
 import { resolveApiUrl } from '../utils/mobileBridge.js';
@@ -11,6 +11,23 @@ interface VaultStatus {
 
 const VAULT_UNLOCKED_KEY = 'drivegram_adult_vault_unlocked';
 const VAULT_TOKEN_KEY = 'drivegram_adult_vault_token';
+export const ADULT_VAULT_INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000; // 15 min
+const ACTIVITY_THROTTLE_MS = 1000;
+const INACTIVITY_CHECK_INTERVAL_MS = 30 * 1000;
+
+export interface UseAdultVaultOptions {
+  inactivityTimeoutMs?: number;
+  onAutoLock?: () => void;
+}
+
+function isAdultVideoActivelyPlaying(): boolean {
+  try {
+    const el = document.querySelector<HTMLVideoElement>('video[data-adult-vault-video="true"]');
+    return !!el && !el.paused && !el.ended && el.readyState >= 2;
+  } catch {
+    return false;
+  }
+}
 
 export function getAdultVaultToken(): string | null {
   try {
@@ -28,7 +45,7 @@ export function appendAdultVaultToken(url: string): string {
   return `${url}${sep}vaultToken=${encodeURIComponent(token)}`;
 }
 
-export function useAdultVault() {
+export function useAdultVault(options: UseAdultVaultOptions = {}) {
   const [isUnlocked, setIsUnlocked] = useState<boolean>(false);
   const [vaultStatus, setVaultStatus] = useState<VaultStatus>({ isConfigured: false });
   const [videos, setVideos] = useState<AdultVideo[]>([]);
@@ -36,6 +53,11 @@ export function useAdultVault() {
   const [categories, setCategories] = useState<string[]>([]);
   const [activeVideo, setActiveVideo] = useState<AdultVideo | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const inactivityTimeoutMs = options.inactivityTimeoutMs ?? ADULT_VAULT_INACTIVITY_TIMEOUT_MS;
+  const onAutoLockRef = useRef(options.onAutoLock);
+  onAutoLockRef.current = options.onAutoLock;
+  const lastActivityAtRef = useRef<number>(Date.now());
 
   const getVaultHeaders = useCallback((extra?: Record<string, string>): Record<string, string> => {
     const token = sessionStorage.getItem(VAULT_TOKEN_KEY);
@@ -271,14 +293,73 @@ export function useAdultVault() {
     }
   };
 
-  const lockVault = () => {
+  const lockVault = useCallback(() => {
     fetch('/api/adult-vault/lock', {
       method: 'POST',
       credentials: 'include',
       headers: getVaultHeaders(),
     }).catch(() => {});
     clearLocalVaultState();
-  };
+  }, [getVaultHeaders, clearLocalVaultState]);
+
+  useEffect(() => {
+    if (!isUnlocked || inactivityTimeoutMs <= 0) return;
+
+    let lockedByTimer = false;
+    let lastRecorded = Date.now();
+    lastActivityAtRef.current = lastRecorded;
+
+    const markActivity = () => {
+      const now = Date.now();
+      if (now - lastRecorded >= ACTIVITY_THROTTLE_MS) {
+        lastRecorded = now;
+        lastActivityAtRef.current = now;
+      }
+    };
+
+    const checkInactivity = () => {
+      if (lockedByTimer) return;
+      if (isAdultVideoActivelyPlaying()) {
+        const now = Date.now();
+        lastRecorded = now;
+        lastActivityAtRef.current = now;
+        return;
+      }
+      if (Date.now() - lastActivityAtRef.current >= inactivityTimeoutMs) {
+        lockedByTimer = true;
+        lockVault();
+        onAutoLockRef.current?.();
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkInactivity();
+      }
+    };
+
+    const activityEvents: (keyof WindowEventMap)[] = [
+      'pointerdown',
+      'keydown',
+      'wheel',
+      'touchstart',
+      'scroll',
+      'mousemove',
+    ];
+    activityEvents.forEach((evt) => {
+      window.addEventListener(evt, markActivity, { passive: true });
+    });
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    const intervalId = window.setInterval(checkInactivity, INACTIVITY_CHECK_INTERVAL_MS);
+
+    return () => {
+      activityEvents.forEach((evt) => {
+        window.removeEventListener(evt, markActivity);
+      });
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.clearInterval(intervalId);
+    };
+  }, [isUnlocked, inactivityTimeoutMs, lockVault]);
 
   const createAdultVideoFromFolder = async (params: {
     folderId: string;
