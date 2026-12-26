@@ -50,6 +50,18 @@ import {
   wouldCauseTelegramMessageIdCollision,
   type TelegramMessageIdCollision,
 } from './utils/integrity.js';
+import {
+  initialDemoData,
+  type DatabaseSchema,
+} from './db/schema.js';
+import {
+  fixUtf8Encoding,
+  deepSanitizeUtf8,
+  normalizeFolderName,
+} from './db/textUtils.js';
+
+export type { DatabaseSchema };
+export { fixUtf8Encoding, deepSanitizeUtf8, normalizeFolderName };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -63,233 +75,6 @@ if (!fs.existsSync(DATA_DIR)) {
 }
 if (!fs.existsSync(UPLOADS_DIR_DB)) {
   fs.mkdirSync(UPLOADS_DIR_DB, { recursive: true });
-}
-
-export interface DatabaseSchema {
-  folders: FolderItem[];
-  files: DriveItem[];
-  courses: Course[];
-  books: Book[];
-  bookCategories: string[];
-  bookSagaCovers?: Record<string, string>;
-  comics: ComicBook[];
-  comicCategories: string[];
-  videos: MovieVideo[];
-  videoCategories: string[];
-  sagaCovers?: Record<string, string>;
-  personalVideos: PersonalVideo[];
-  personalVideoCategories: string[];
-  recipes: RecipeVideo[];
-  recipeCategories: string[];
-  series: SeriesShow[];
-  seriesCategories: string[];
-  audioShows: AudioShow[];
-  audioCategories: string[];
-  adultVideos: AdultVideo[];
-  adultPerformers: AdultPerformer[];
-  adultCategories: string[];
-  adultVaultSettings: AdultVaultSettings;
-  settings: {
-    theme: 'dark' | 'light';
-    autoSyncTelegram: boolean;
-    streamingMode: StreamingMode;
-    cacheDuration?: CacheDurationConfig;
-    telegramApiId?: string;
-    telegramApiHash?: string;
-    telegramSession?: string;
-    lastSyncDate?: string;
-    lastMetadataMessageId?: number;
-    lastCoversMessageId?: number;
-    lastCoversHash?: string;
-    metadataRetentionCount?: number;
-    deletedFileIds?: string[];
-    deletedRecipeIds?: string[];
-    deletedRecipeFileIds?: string[];
-    language?: 'pt' | 'en' | 'es';
-  };
-}
-
-const initialDemoData: DatabaseSchema = {
-  folders: [],
-  files: [],
-  courses: [],
-  books: [],
-  bookCategories: [
-    'Desenvolvimento Pessoal',
-    'Negócios & Carreira',
-    'Ficção & Literatura',
-    'Finanças & Investimentos',
-    'Produtividade',
-    'Tecnologia & Ciência',
-    'Psicologia & Mente',
-    'Biografia & História',
-    'Fantasia & Sci-Fi'
-  ],
-  bookSagaCovers: {},
-  comics: [],
-  comicCategories: [
-    'Super-Heróis',
-    'Mangá (Shonen)',
-    'Mangá (Seinen)',
-    'Graphic Novels',
-    'Ficção Científica',
-    'Fantasia & Aventura',
-    'Terror & Suspense',
-    'Quadrinhos Clássicos',
-    'Indie & Autoral'
-  ],
-  videos: [],
-  videoCategories: [
-    'Filmes',
-    'Documentários',
-    'Ação & Aventura',
-    'Ficção Científica',
-    'Comédia',
-    'Drama & Suspense',
-    'Palestras & Workshops',
-    'Vídeos Curtos & Clipes',
-    'Outros'
-  ],
-  sagaCovers: {},
-  personalVideos: [],
-  personalVideoCategories: [
-    'Viagens',
-    'Família & Eventos',
-    'Aniversários & Festas',
-    'Memórias & Momentos',
-    'Gravações & Projetos',
-    'Vlogs & Dia a Dia',
-    'Outros'
-  ],
-  recipes: [],
-  recipeCategories: [
-    'Doces & Sobremesas',
-    'Massas & Risotos',
-    'Carnes & Aves',
-    'Airfryer',
-    'Lanches & Salgados',
-    'Pães & Bolos',
-    'Saudável & Fit',
-    'Bebidas & Drinks',
-    'Molhos & Dicas',
-    'Outros'
-  ],
-  series: [],
-  seriesCategories: [
-    'Séries de TV',
-    'Animes',
-    'Minisséries',
-    'Doramas & K-Dramas',
-    'Desenhos & Animações',
-    'Reality Shows',
-    'Web Séries',
-    'Clássicos'
-  ],
-  audioShows: [],
-  audioCategories: [
-    'Podcasts',
-    'Álbuns de Música',
-    'Entrevistas',
-    'Tecnologia & Inovação',
-    'Negócios & Carreira',
-    'Notícias & Atualidades',
-    'Comédia & Variedades',
-    'Playlists & Sets'
-  ],
-  adultVideos: [],
-  adultPerformers: [],
-  adultCategories: [
-    'Longas-Metragens',
-    'Cenas & Clipes',
-    'Estúdios',
-    'Amador & Autoral',
-    'VR & 360°',
-    'Paródias',
-    'Clássicos',
-    'Outros'
-  ],
-  adultVaultSettings: {
-    isConfigured: false
-  },
-  settings: {
-    theme: 'dark',
-    autoSyncTelegram: true,
-    streamingMode: 'cloud_direct',
-    cacheDuration: {
-      value: 24,
-      unit: 'hours',
-      totalMinutes: 1440
-    },
-    lastSyncDate: new Date().toISOString(),
-    metadataRetentionCount: 1,
-    language: 'pt'
-  }
-};
-
-export function fixUtf8Encoding(text: string): string {
-  if (!text || typeof text !== 'string') return text;
-  
-  // 1. Decode HTML / XML numeric and named entities
-  let clean = text
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#0*39;/g, "'")
-    .replace(/&apos;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&#(\d+);/g, (_, dec) => {
-      const code = parseInt(dec, 10);
-      return !isNaN(code) ? String.fromCharCode(code) : '';
-    })
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
-      const code = parseInt(hex, 16);
-      return !isNaN(code) ? String.fromCharCode(code) : '';
-    });
-
-  // 2. Fix double UTF-8 / latin1 mojibake (e.g. Ã§ -> ç, Ã£ -> ã, Ã© -> é, Ã´ -> ô, etc.)
-  if (/[\u00C0-\u00FF]/.test(clean)) {
-    try {
-      const fixed = Buffer.from(clean, 'latin1').toString('utf8');
-      if (!fixed.includes('\ufffd') && fixed !== clean) {
-        clean = fixed;
-      }
-    } catch (e) {}
-  }
-  
-  return clean;
-}
-
-export function deepSanitizeUtf8<T>(obj: T): T {
-  if (obj === null || obj === undefined) return obj;
-  if (typeof obj === 'string') {
-    return fixUtf8Encoding(obj) as any;
-  }
-  if (Array.isArray(obj)) {
-    return obj.map(item => deepSanitizeUtf8(item)) as any;
-  }
-  if (typeof obj === 'object') {
-    const res: any = {};
-    for (const key of Object.keys(obj)) {
-      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
-        continue;
-      }
-      res[key] = deepSanitizeUtf8((obj as any)[key]);
-    }
-    return res;
-  }
-  return obj;
-}
-
-export function normalizeFolderName(name: string): string {
-  return (name || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/&/g, ' ')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .replace(/\b(e|and|de|do|da|dos|das)\b/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
 }
 
 class Database {
