@@ -13,6 +13,7 @@ import { TelegramAuthState, DriveGramSyncManifest, SavedAuditItem, SavedAuditRes
 import { db, UPLOADS_DIR_DB } from './database.js';
 import { buildCoversZip, extractCoversZip } from './coversStore.js';
 import { getCorsHeadersForOrigin } from './utils/security.js';
+import { StreamChunkCache } from './telegram/streamChunkCache.js';
 
 export const telegramEvents = new EventEmitter();
 
@@ -86,7 +87,6 @@ class TelegramService {
   private ensureClientPromise: Promise<TelegramClient | null> | null = null;
   private initClientPromise: Promise<boolean> | null = null;
   private ensurePoolPromise: Promise<number> | null = null;
-  private streamCacheEpoch = new Map<number, number>();
 
   // ---- FileLocation Cache ----
   // Avoids calling getMessages() on every Range HTTP request (a major cause of buffering).
@@ -108,11 +108,10 @@ class TelegramService {
   private static readonly STREAM_PREFETCH_AHEAD = 2; // Prefetch 2 chunks ahead (1 MB read-ahead)
   private static readonly STREAM_CHUNK_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
-  private streamChunkCache = new Map<string, {
-    buffer: Buffer;
-    lastAccessed: number;
-  }>();
-  private inFlightStreamChunks = new Map<string, Promise<Buffer | null>>();
+  private streamChunkCache = new StreamChunkCache(
+    TelegramService.MAX_CACHED_STREAM_CHUNKS,
+    TelegramService.STREAM_CHUNK_CACHE_TTL_MS
+  );
 
   public getCachedFileLocation(messageId: number) {
     const entry = this.fileLocationCache.get(messageId);
@@ -130,54 +129,11 @@ class TelegramService {
   }
 
   private getStreamChunkCacheKey(messageId: number, offset: number): string {
-    return `${messageId}:${offset}`;
-  }
-
-  private getCachedStreamChunk(key: string): Buffer | null {
-    const entry = this.streamChunkCache.get(key);
-    if (!entry) return null;
-    if (Date.now() - entry.lastAccessed > TelegramService.STREAM_CHUNK_CACHE_TTL_MS) {
-      this.streamChunkCache.delete(key);
-      return null;
-    }
-    entry.lastAccessed = Date.now();
-    return entry.buffer;
-  }
-
-  private putCachedStreamChunk(key: string, buffer: Buffer): void {
-    // Evict oldest if full (LRU)
-    if (this.streamChunkCache.size >= TelegramService.MAX_CACHED_STREAM_CHUNKS) {
-      let oldestKey: string | null = null;
-      let oldestTime = Infinity;
-      for (const [k, v] of this.streamChunkCache.entries()) {
-        if (v.lastAccessed < oldestTime) {
-          oldestTime = v.lastAccessed;
-          oldestKey = k;
-        }
-      }
-      if (oldestKey) {
-        this.streamChunkCache.delete(oldestKey);
-      }
-    }
-    this.streamChunkCache.set(key, {
-      buffer,
-      lastAccessed: Date.now()
-    });
+    return StreamChunkCache.key(messageId, offset);
   }
 
   public evictStreamChunkCacheForMessage(messageId: number): void {
-    this.streamCacheEpoch.set(messageId, (this.streamCacheEpoch.get(messageId) || 0) + 1);
-    const prefix = `${messageId}:`;
-    for (const k of this.streamChunkCache.keys()) {
-      if (k.startsWith(prefix)) {
-        this.streamChunkCache.delete(k);
-      }
-    }
-    for (const k of this.inFlightStreamChunks.keys()) {
-      if (k.startsWith(prefix)) {
-        this.inFlightStreamChunks.delete(k);
-      }
-    }
+    this.streamChunkCache.evictMessage(messageId);
   }
 
   /**
@@ -195,15 +151,15 @@ class TelegramService {
     const key = this.getStreamChunkCacheKey(messageId, offset);
 
     // 1. Memory LRU Cache Hit
-    const cached = this.getCachedStreamChunk(key);
+    const cached = this.streamChunkCache.get(key);
     if (cached) return cached;
 
     // 2. In-flight request deduplication (reuse promise if already being fetched)
-    const inFlight = this.inFlightStreamChunks.get(key);
+    const inFlight = this.streamChunkCache.getInFlight(key);
     if (inFlight) return inFlight;
 
     // 3. Initiate new fetch
-    const epochAtStart = this.streamCacheEpoch.get(messageId) || 0;
+    const epochAtStart = this.streamChunkCache.getEpoch(messageId);
     let fetchPromise: Promise<Buffer | null> | null = null;
     fetchPromise = (async () => {
       try {
@@ -224,9 +180,7 @@ class TelegramService {
 
         const chunkBuf: Buffer = result.bytes;
         // Só grava no cache se não houve evicção durante o download
-        if ((this.streamCacheEpoch.get(messageId) || 0) === epochAtStart) {
-          this.putCachedStreamChunk(key, chunkBuf);
-        }
+        this.streamChunkCache.set(key, chunkBuf, messageId, epochAtStart);
         return chunkBuf;
       } catch (err: any) {
         if (err.errorMessage === 'FILEREF_UPGRADE_NEEDED' || err.name === 'FileMigrateError') {
@@ -234,13 +188,13 @@ class TelegramService {
         }
         throw err;
       } finally {
-        if (fetchPromise && this.inFlightStreamChunks.get(key) === fetchPromise) {
-          this.inFlightStreamChunks.delete(key);
+        if (fetchPromise) {
+          this.streamChunkCache.clearInFlight(key, fetchPromise);
         }
       }
     })();
 
-    this.inFlightStreamChunks.set(key, fetchPromise);
+    this.streamChunkCache.setInFlight(key, fetchPromise);
     return fetchPromise;
   }
 
@@ -2491,7 +2445,7 @@ class TelegramService {
             const nextOffset = currentOffset + (p * CHUNK_SIZE);
             if (nextOffset < alignedStart + contentLength + (CHUNK_SIZE * 2)) {
               const prefetchKey = this.getStreamChunkCacheKey(messageId, nextOffset);
-              if (!this.streamChunkCache.has(prefetchKey) && !this.inFlightStreamChunks.has(prefetchKey)) {
+              if (!this.streamChunkCache.has(prefetchKey) && !this.streamChunkCache.hasInFlight(prefetchKey)) {
                 this.fetchSingleStreamChunk(client, Api, fileLocation, messageId, nextOffset, sender, dcId).catch(() => {});
               }
             }
