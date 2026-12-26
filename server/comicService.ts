@@ -31,7 +31,7 @@ const comicCache = new Map<string, {
 }>();
 
 // Clear cache if unused for > 30 minutes
-setInterval(() => {
+const comicCacheCleanupTimer = setInterval(() => {
   const now = Date.now();
   for (const [id, entry] of comicCache.entries()) {
     if (now - entry.lastAccessed > 30 * 60 * 1000) {
@@ -39,6 +39,7 @@ setInterval(() => {
     }
   }
 }, 5 * 60 * 1000);
+comicCacheCleanupTimer.unref?.();
 
 function toArrayBuffer(buffer: Buffer): ArrayBuffer {
   return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer;
