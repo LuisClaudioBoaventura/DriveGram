@@ -4,7 +4,8 @@ import {
   isValidSessionId,
   escapeHtml,
   safeJsLiteral,
-  isSafeMediaOrRelativeUrl
+  isSafeMediaOrRelativeUrl,
+  getCorsHeadersForOrigin
 } from '../utils/security.js';
 
 export interface CastRouteDeps {
@@ -67,7 +68,9 @@ export function registerCastRoutes(app: express.Express, { castService, port }: 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    for (const [k, v] of Object.entries(getCorsHeadersForOrigin(req.headers.origin, true))) {
+      res.setHeader(k, v);
+    }
 
     const session = castService.getOrCreateSession(sessionId);
     res.write(`data: ${JSON.stringify({ type: 'init', state: session.state })}\n\n`);

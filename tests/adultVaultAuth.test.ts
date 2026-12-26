@@ -188,6 +188,25 @@ describe('integration: embedded server security & Red Locker auth', () => {
     );
     assert.equal((await httpRequest('GET', '/api/files/download/v1')).status, 401);
     assert.equal((await httpRequest('GET', `/api/files/download/v1?vaultToken=${vaultToken}`)).status, 200);
+    assert.equal((await httpRequest('GET', '/api/subtitles/v1')).status, 401);
+    assert.equal((await httpRequest('GET', '/api/stream/v1/playlist.m3u')).status, 401);
+    const m3uOk = await httpRequest('GET', `/api/stream/v1/playlist.m3u?vaultToken=${vaultToken}`, {
+      headers: { Origin: 'https://evil.example.com' }
+    });
+    assert.equal(m3uOk.status, 200);
+    assert.equal(m3uOk.headers['access-control-allow-origin'], undefined);
+
+    const streamEvil = await httpRequest('GET', `/api/stream/v1?vaultToken=${vaultToken}`, {
+      headers: { Origin: 'https://evil.example.com' }
+    });
+    assert.equal(streamEvil.status, 200);
+    assert.equal(streamEvil.headers['access-control-allow-origin'], undefined);
+
+    const streamTauri = await httpRequest('GET', `/api/stream/v1?vaultToken=${vaultToken}`, {
+      headers: { Origin: 'http://tauri.localhost' }
+    });
+    assert.equal(streamTauri.status, 200);
+    assert.equal(streamTauri.headers['access-control-allow-origin'], 'http://tauri.localhost');
 
     // Lock invalidates token immediately
     const lock = await httpRequest('POST', '/api/adult-vault/lock', {

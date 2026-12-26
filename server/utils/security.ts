@@ -377,3 +377,22 @@ export function isAllowedCorsOrigin(origin: string | undefined, allowLanOrigin =
   }
   return false;
 }
+
+/**
+ * Gera headers CORS seguros para respostas com writeHead/streaming/SSE.
+ * Nunca emite Access-Control-Allow-Origin: '*'.
+ */
+export function getCorsHeadersForOrigin(
+  origin: string | undefined,
+  allowLanOrigin = false
+): Record<string, string> {
+  if (!origin) return {};
+  if (isAllowedCorsOrigin(origin, allowLanOrigin)) {
+    return {
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Credentials': 'true',
+      'Vary': 'Origin',
+    };
+  }
+  return { 'Vary': 'Origin' };
+}

@@ -47,7 +47,8 @@ import {
   stripDangerousKeys,
   sanitizeErrorMessage,
   isLoopbackClientIp,
-  isAllowedCorsOrigin
+  isAllowedCorsOrigin,
+  getCorsHeadersForOrigin
 } from './utils/security.js';
 import { FileType, DriveItem } from '../src/types/index.js';
 import {
@@ -856,10 +857,11 @@ function convertToWebVTT(rawText: string): string {
 
 // ---------------- SUBTITLES WEBVTT ROUTE ----------------
 app.get('/api/subtitles/:id', async (req, res) => {
-  res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-
   const file = db.getAllFiles().find(f => f.id === req.params.id);
+  if (file && db.getAdultVaultStatus().isConfigured && db.isAdultVaultFileId(file.id) && !isValidAdultVaultRequest(req, true)) {
+    return res.status(401).json({ error: 'Cofre Red Locker bloqueado', locked: true });
+  }
+  res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
   if (!file) {
     const sampleVtt = `WEBVTT\n\n1\n00:00:00.500 --> 00:00:05.000\nBem-vindos ao DriveGram Cloud!`;
     return res.send(sampleVtt);
@@ -1123,7 +1125,6 @@ app.get('/api/stream/:id', async (req, res) => {
     // Subtitle handler
     if (file.type === 'subtitle' || file.extension === 'srt' || file.extension === 'vtt') {
       res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
-      res.setHeader('Access-Control-Allow-Origin', '*');
       if (fs.existsSync(filePath)) {
         try {
           const rawText = fs.readFileSync(filePath, 'utf-8');
@@ -1151,9 +1152,9 @@ app.get('/api/stream/:id', async (req, res) => {
             'Content-Length': fileSize,
             'Content-Type': mimeType,
             'Accept-Ranges': 'bytes',
-            'Access-Control-Allow-Origin': '*',
+            ...getCorsHeadersForOrigin(req.headers.origin, true),
             'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-            'Access-Control-Allow-Headers': '*',
+            'Access-Control-Allow-Headers': 'Range, Content-Type, Authorization, X-Adult-Vault-Token',
             'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, Content-Type',
           });
           return res.end();
@@ -1177,9 +1178,9 @@ app.get('/api/stream/:id', async (req, res) => {
             'Content-Type': mimeType,
             'X-Content-Type-Options': 'nosniff',
             ...(isUnsafeInline ? { 'Content-Disposition': `attachment; filename="${encodeURIComponent(file.name || 'file')}"` } : {}),
-            'Access-Control-Allow-Origin': '*',
+            ...getCorsHeadersForOrigin(req.headers.origin, true),
             'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-            'Access-Control-Allow-Headers': '*',
+            'Access-Control-Allow-Headers': 'Range, Content-Type, Authorization, X-Adult-Vault-Token',
             'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, Content-Type',
           });
           res.on('close', () => { if (!streamFile.destroyed) streamFile.destroy(); });
@@ -1193,9 +1194,9 @@ app.get('/api/stream/:id', async (req, res) => {
             'Accept-Ranges': 'bytes',
             'X-Content-Type-Options': 'nosniff',
             ...(isUnsafeInline ? { 'Content-Disposition': `attachment; filename="${encodeURIComponent(file.name || 'file')}"` } : {}),
-            'Access-Control-Allow-Origin': '*',
+            ...getCorsHeadersForOrigin(req.headers.origin, true),
             'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-            'Access-Control-Allow-Headers': '*',
+            'Access-Control-Allow-Headers': 'Range, Content-Type, Authorization, X-Adult-Vault-Token',
             'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, Content-Type',
           });
           const fullStream = fs.createReadStream(filePath);
@@ -1369,9 +1370,9 @@ app.get('/api/stream/:id', async (req, res) => {
               'Accept-Ranges': 'bytes',
               'Content-Length': chunksize,
               'Content-Type': mimeType,
-              'Access-Control-Allow-Origin': '*',
+              ...getCorsHeadersForOrigin(req.headers.origin, true),
               'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-              'Access-Control-Allow-Headers': '*',
+              'Access-Control-Allow-Headers': 'Range, Content-Type, Authorization, X-Adult-Vault-Token',
               'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, Content-Type',
             });
             return fs.createReadStream(filePath, { start, end: finalEnd }).pipe(res);
@@ -1402,14 +1403,19 @@ app.get('/api/stream/:id', async (req, res) => {
 app.get('/api/stream/:id/playlist.m3u', (req, res) => {
   const file = db.getAllFiles().find(f => f.id === req.params.id);
   if (!file) return res.status(404).send('Arquivo não encontrado');
+  if (db.getAdultVaultStatus().isConfigured && db.isAdultVaultFileId(file.id) && !isValidAdultVaultRequest(req, true)) {
+    return res.status(401).json({ error: 'Cofre Red Locker bloqueado', locked: true });
+  }
   const title = file.name || 'DriveGram Stream';
   const host = req.headers.host || `127.0.0.1:${PORT}`;
-  const streamUrl = `${req.protocol}://${host}/api/stream/${file.id}`;
+  const vaultToken = typeof req.query.vaultToken === 'string' && req.query.vaultToken.trim()
+    ? `?vaultToken=${encodeURIComponent(req.query.vaultToken.trim())}`
+    : '';
+  const streamUrl = `${req.protocol}://${host}/api/stream/${file.id}${vaultToken}`;
 
   const m3u = `#EXTM3U\n#EXTINF:-1,${title.replace(/[\r\n]/g, ' ')}\n${streamUrl}\n`;
   res.setHeader('Content-Type', 'audio/x-mpegurl; charset=utf-8');
   res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(file.name || 'stream')}.m3u"`);
-  res.setHeader('Access-Control-Allow-Origin', '*');
   res.send(m3u);
 });
 

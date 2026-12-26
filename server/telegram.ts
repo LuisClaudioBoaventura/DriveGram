@@ -12,6 +12,7 @@ import QRCode from 'qrcode';
 import { TelegramAuthState, DriveGramSyncManifest, SavedAuditItem, SavedAuditResult, FileType, ManifestSyncProgress, ManifestSyncLog, ManifestSyncStatus } from '../src/types/index.js';
 import { db, UPLOADS_DIR_DB } from './database.js';
 import { buildCoversZip, extractCoversZip } from './coversStore.js';
+import { getCorsHeadersForOrigin } from './utils/security.js';
 
 export const telegramEvents = new EventEmitter();
 
@@ -2465,9 +2466,9 @@ class TelegramService {
             'Accept-Ranges': 'bytes',
             'Content-Length': contentLength,
             'Content-Type': mimeType || 'application/octet-stream',
-            'Access-Control-Allow-Origin': '*',
+            ...getCorsHeadersForOrigin(res.req?.headers?.origin, true),
             'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-            'Access-Control-Allow-Headers': '*',
+            'Access-Control-Allow-Headers': 'Range, Content-Type, Authorization, X-Adult-Vault-Token',
             'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, Content-Type',
             'Cache-Control': 'no-cache'
           });
