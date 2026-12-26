@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatTime as formatTimeBase } from '../utils/formatters.js';
 import { 
   Play, Pause, RotateCcw, RotateCw, Volume2, VolumeX, 
   Square, Cast, Tv, Wifi 
@@ -35,12 +36,7 @@ export const CastRemoteControlBar: React.FC<CastRemoteControlBarProps> = ({
   const duration = state?.duration ?? 0;
   const volume = state?.volume ?? 1;
 
-  const formatTime = (secs: number) => {
-    if (isNaN(secs) || secs < 0) return '0:00';
-    const m = Math.floor(secs / 60);
-    const s = Math.floor(secs % 60);
-    return `${m}:${s < 10 ? '0' : ''}${s}`;
-  };
+  const formatTime = (secs: number) => formatTimeBase(secs, { showHours: false, padMinutes: false });
 
   return (
     <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 w-[92%] max-w-xl bg-gray-950/90 dark:bg-gray-900/95 backdrop-blur-md border border-sky-500/40 rounded-3xl shadow-2xl p-3 sm:p-4 text-white flex flex-col gap-2.5 animate-slide-up">

@@ -53,6 +53,7 @@ import { AudioShow, AudioTrack, DriveItem, VideoTimestamp } from '../types/index
 import { VideoDownloadModal } from './VideoDownloadModal.js';
 import { MarqueeTitle } from './MarqueeTitle.js';
 import { resolveApiUrl } from '../utils/mobileBridge.js';
+import { formatTime as formatTimeBase } from '../utils/formatters.js';
 import {
   parseEpisodePublicationDate,
   formatEpisodeFullDate,
@@ -612,12 +613,7 @@ export const AudioStudioView: React.FC<AudioStudioViewProps> = ({
     audioRef.current.muted = nextMuted;
   };
 
-  const formatTime = (secs: number) => {
-    if (isNaN(secs) || !isFinite(secs)) return '00:00';
-    const m = Math.floor(secs / 60);
-    const s = Math.floor(secs % 60);
-    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
-  };
+  const formatTime = (secs: number) => formatTimeBase(secs, { showHours: false, padMinutes: true });
 
   // ---------------- TELEGRAM BACKUP HANDLERS ----------------
   const handleBackupTrackToTelegram = async (track: AudioTrack) => {

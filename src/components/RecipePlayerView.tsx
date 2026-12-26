@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { formatTime } from '../utils/formatters.js';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -117,14 +118,6 @@ export const RecipePlayerView: React.FC<RecipePlayerViewProps> = ({
   const showTempFeedback = (msg: string, ms = 4500, type: 'info' | 'success' | 'error' = 'info') => {
     setFeedbackMsg({ text: msg, type });
     setTimeout(() => setFeedbackMsg(prev => (prev?.text === msg ? null : prev)), ms);
-  };
-
-  const formatTime = (secs: number) => {
-    const h = Math.floor(secs / 3600);
-    const m = Math.floor((secs % 3600) / 60);
-    const s = Math.floor(secs % 60);
-    if (h > 0) return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
-    return `${m}:${s.toString().padStart(2, '0')}`;
   };
 
   const lastSavedTimeRef = useRef<number>(0);

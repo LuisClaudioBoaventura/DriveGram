@@ -10,6 +10,7 @@ import { GenerateMarkersModal } from './GenerateMarkersModal.js';
 import { CastModal } from './CastModal.js';
 import { MarqueeTitle } from './MarqueeTitle.js';
 import { resolveApiUrl } from '../utils/mobileBridge.js';
+import { formatTime } from '../utils/formatters.js';
 import {
   MAX_STREAM_RETRY_ATTEMPTS,
   buildCacheBustedStreamUrl,
@@ -481,15 +482,6 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
     onBackToCatalog();
   };
 
-  const formatTime = (secs: number) => {
-    const h = Math.floor(secs / 3600);
-    const m = Math.floor((secs % 3600) / 60);
-    const s = Math.floor(secs % 60);
-    if (h > 0) {
-      return `${h}:${m < 10 ? '0' : ''}${m}:${s < 10 ? '0' : ''}${s}`;
-    }
-    return `${m}:${s < 10 ? '0' : ''}${s}`;
-  };
 
   const handleSpeedChange = (rate: number) => {
     setPlaybackRate(rate);
