@@ -193,10 +193,16 @@ export function registerMediaCatalogsRoutes(
     try {
       const query = req.query.query as string;
       const year = req.query.year as string;
-      const apiKey = (req.query.apiKey as string) || process.env.OMDB_API_KEY || 'trilogy';
+      const rawApiKey = typeof req.query.apiKey === 'string' ? req.query.apiKey : '';
+      const apiKey = (rawApiKey || process.env.OMDB_API_KEY || '').trim();
 
       if (!query || !query.trim()) {
         return res.status(400).json({ error: 'Query de busca é obrigatória' });
+      }
+      if (!apiKey) {
+        return res.status(400).json({
+          error: 'Chave da API OMDb não configurada. Adicione sua chave nas configurações ou defina OMDB_API_KEY no .env.'
+        });
       }
 
       const omdbUrl = new URL('https://www.omdbapi.com/');
@@ -240,10 +246,16 @@ export function registerMediaCatalogsRoutes(
       const title = req.query.title as string;
       const year = req.query.year as string;
       const imdbId = req.query.imdbId as string;
-      const apiKey = (req.query.apiKey as string) || process.env.OMDB_API_KEY || 'trilogy';
+      const rawApiKey = typeof req.query.apiKey === 'string' ? req.query.apiKey : '';
+      const apiKey = (rawApiKey || process.env.OMDB_API_KEY || '').trim();
 
       if ((!title || !title.trim()) && (!imdbId || !imdbId.trim())) {
         return res.status(400).json({ error: 'Título ou ID IMDb é obrigatório' });
+      }
+      if (!apiKey) {
+        return res.status(400).json({
+          error: 'Chave da API OMDb não configurada. Adicione sua chave nas configurações ou defina OMDB_API_KEY no .env.'
+        });
       }
 
       const omdbUrl = new URL('https://www.omdbapi.com/');

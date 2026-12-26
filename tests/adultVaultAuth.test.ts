@@ -92,7 +92,8 @@ describe('integration: embedded server security & Red Locker auth', () => {
         PORT: String(TEST_PORT),
         DRIVEGRAM_DATA_DIR: dataDir,
         DRIVEGRAM_UPLOADS_DIR: uploadsDir,
-        DRIVEGRAM_EMBEDDED: '1'
+        DRIVEGRAM_EMBEDDED: '1',
+        OMDB_API_KEY: ''
       },
       stdio: 'ignore'
     });
@@ -320,6 +321,15 @@ describe('integration: embedded server security & Red Locker auth', () => {
       const res = await httpRequest('GET', route);
       assert.equal(res.status, 200, `${route} should return 200`);
       assert.ok(Array.isArray(JSON.parse(res.body)), `${route} should return an array`);
+    }
+  });
+
+  it('requires an explicit OMDb API key instead of a hardcoded fallback', async () => {
+    for (const route of ['/api/omdb/search?query=matrix', '/api/omdb/movie?title=matrix']) {
+      const res = await httpRequest('GET', route);
+      assert.equal(res.status, 400, `${route} should return 400 without apiKey`);
+      const body = JSON.parse(res.body);
+      assert.match(body.error, /OMDb/i);
     }
   });
 });
