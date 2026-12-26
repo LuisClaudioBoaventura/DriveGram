@@ -18,9 +18,24 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    def releaseKeystorePath = System.getenv("DRIVEGRAM_KEYSTORE_PATH")
+    def hasReleaseKeystore = releaseKeystorePath && file(releaseKeystorePath).exists()
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            release {
+                storeFile file(releaseKeystorePath)
+                storePassword System.getenv("DRIVEGRAM_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("DRIVEGRAM_KEY_ALIAS")
+                keyPassword System.getenv("DRIVEGRAM_KEY_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         release {
             minifyEnabled false
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.release
+            }
             // Use optimized ProGuard file to support R8 optimizations
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
