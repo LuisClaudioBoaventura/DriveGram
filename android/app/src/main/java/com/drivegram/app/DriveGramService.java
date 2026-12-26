@@ -19,6 +19,7 @@ public class DriveGramService extends Service {
     private static final String TAG = "DriveGramService";
     public static final String CHANNEL_ID = "drivegram_server_channel";
     public static final int NOTIFICATION_ID = 4040;
+    private static final long WAKELOCK_TIMEOUT_MS = 60L * 60L * 1000L; // 60 min safety timeout
     private PowerManager.WakeLock wakeLock;
 
     @Override
@@ -35,8 +36,8 @@ public class DriveGramService extends Service {
                     "DriveGram::ServerWakeLock"
                 );
                 wakeLock.setReferenceCounted(false);
-                wakeLock.acquire();
-                Log.d(TAG, "Acquired PARTIAL_WAKE_LOCK for background downloads & media");
+                wakeLock.acquire(WAKELOCK_TIMEOUT_MS);
+                Log.d(TAG, "Acquired PARTIAL_WAKE_LOCK (60m timeout) for background downloads & media");
             }
         } catch (Throwable t) {
             Log.w(TAG, "Could not acquire WakeLock: " + t.getMessage());
@@ -104,6 +105,11 @@ public class DriveGramService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (wakeLock != null && !wakeLock.isHeld()) {
+            try {
+                wakeLock.acquire(WAKELOCK_TIMEOUT_MS);
+            } catch (Throwable ignored) {}
+        }
         return START_STICKY;
     }
 

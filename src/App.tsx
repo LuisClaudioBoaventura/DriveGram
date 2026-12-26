@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from 'react';
 import { Navbar } from './components/Navbar.js';
 import { Sidebar } from './components/Sidebar.js';
 import { BottomNav } from './components/BottomNav.js';
@@ -6,18 +6,13 @@ import { Breadcrumbs } from './components/Breadcrumbs.js';
 import { FileGrid } from './components/FileGrid.js';
 import { FileList } from './components/FileList.js';
 import { CourseCatalog } from './components/CourseCatalog.js';
-import { CourseView } from './components/CourseView.js';
-import { BooksCatalog } from './components/BooksCatalog.js';
-import { BookReaderView } from './components/BookReaderView.js';
 import { FloatingAudiobookPlayer } from './components/FloatingAudiobookPlayer.js';
 import { FloatingPodcastPlayer } from './components/FloatingPodcastPlayer.js';
 import { FloatingYouTubePlaylistPlayer } from './components/FloatingYouTubePlaylistPlayer.js';
 import { ComicsCatalog } from './components/ComicsCatalog.js';
-import { ComicStudioView } from './components/ComicStudioView.js';
 import { NewComicModal } from './components/NewComicModal.js';
 import { EditComicModal } from './components/EditComicModal.js';
 import { VideosCatalog } from './components/VideosCatalog.js';
-import { VideoPlayerView } from './components/VideoPlayerView.js';
 import { NewVideoModal } from './components/NewVideoModal.js';
 import { EditVideoModal } from './components/EditVideoModal.js';
 import { ApiKeysManagerModal } from './components/ApiKeysManagerModal.js';
@@ -25,28 +20,21 @@ import { PersonalVideosCatalog } from './components/PersonalVideosCatalog.js';
 import { NewPersonalVideoModal } from './components/NewPersonalVideoModal.js';
 import { EditPersonalVideoModal } from './components/EditPersonalVideoModal.js';
 import { RecipesCatalog } from './components/RecipesCatalog.js';
-import { RecipePlayerView } from './components/RecipePlayerView.js';
 import { NewRecipeModal } from './components/NewRecipeModal.js';
 import { EditRecipeModal } from './components/EditRecipeModal.js';
 import { SeriesCatalog } from './components/SeriesCatalog.js';
-import { SeriesStudioView } from './components/SeriesStudioView.js';
 import { NewSeriesModal } from './components/NewSeriesModal.js';
 import { EditSeriesModal } from './components/EditSeriesModal.js';
 import { AudioCatalog } from './components/AudioCatalog.js';
-import { AudioStudioView } from './components/AudioStudioView.js';
 import { NewAudioModal } from './components/NewAudioModal.js';
 import { EditAudioModal } from './components/EditAudioModal.js';
-import { AdultVideosCatalog } from './components/AdultVideosCatalog.js';
-import { AdultPlayerView } from './components/AdultPlayerView.js';
 import { AdultVaultLockModal } from './components/AdultVaultLockModal.js';
 import { NewAdultVideoModal } from './components/NewAdultVideoModal.js';
 import { EditAdultVideoModal } from './components/EditAdultVideoModal.js';
 import { PerformerModal } from './components/PerformerModal.js';
-import { FileViewerModal } from './components/FileViewerModal.js';
 import { UploadManager } from './components/UploadManager.js';
 import { AuthModal } from './components/AuthModal.js';
 import { LoginRequiredModal } from './components/LoginRequiredModal.js';
-import { SyncModal } from './components/SyncModal.js';
 import { FolderModal } from './components/FolderModal.js';
 import { CourseModal } from './components/CourseModal.js';
 import { BookModal } from './components/BookModal.js';
@@ -54,11 +42,31 @@ import { EditBookModal } from './components/EditBookModal.js';
 import { CategoryManagerModal } from './components/CategoryManagerModal.js';
 import { EditItemModal } from './components/EditItemModal.js';
 import { MoveItemModal } from './components/MoveItemModal.js';
-import { DuplicateFilesModal } from './components/DuplicateFilesModal.js';
 import { DeleteConfirmModal } from './components/DeleteConfirmModal.js';
 import { MobileServerSettingsModal } from './components/MobileServerSettingsModal.js';
-import { YouTubeImportModal, YouTubeTargetType } from './components/YouTubeImportModal.js';
+import type { YouTubeTargetType } from './components/YouTubeImportModal.js';
 import { UpdateModal } from './components/UpdateModal.js';
+
+const CourseView = lazy(() => import('./components/CourseView.js').then(m => ({ default: m.CourseView })));
+const BooksCatalog = lazy(() => import('./components/BooksCatalog.js').then(m => ({ default: m.BooksCatalog })));
+const BookReaderView = lazy(() => import('./components/BookReaderView.js').then(m => ({ default: m.BookReaderView })));
+const ComicStudioView = lazy(() => import('./components/ComicStudioView.js').then(m => ({ default: m.ComicStudioView })));
+const VideoPlayerView = lazy(() => import('./components/VideoPlayerView.js').then(m => ({ default: m.VideoPlayerView })));
+const RecipePlayerView = lazy(() => import('./components/RecipePlayerView.js').then(m => ({ default: m.RecipePlayerView })));
+const SeriesStudioView = lazy(() => import('./components/SeriesStudioView.js').then(m => ({ default: m.SeriesStudioView })));
+const AudioStudioView = lazy(() => import('./components/AudioStudioView.js').then(m => ({ default: m.AudioStudioView })));
+const AdultVideosCatalog = lazy(() => import('./components/AdultVideosCatalog.js').then(m => ({ default: m.AdultVideosCatalog })));
+const AdultPlayerView = lazy(() => import('./components/AdultPlayerView.js').then(m => ({ default: m.AdultPlayerView })));
+const FileViewerModal = lazy(() => import('./components/FileViewerModal.js').then(m => ({ default: m.FileViewerModal })));
+const SyncModal = lazy(() => import('./components/SyncModal.js').then(m => ({ default: m.SyncModal })));
+const DuplicateFilesModal = lazy(() => import('./components/DuplicateFilesModal.js').then(m => ({ default: m.DuplicateFilesModal })));
+const YouTubeImportModal = lazy(() => import('./components/YouTubeImportModal.js').then(m => ({ default: m.YouTubeImportModal })));
+
+const ViewLoadingFallback: React.FC = () => (
+  <div className="flex-1 flex items-center justify-center min-h-[240px]">
+    <div className="w-8 h-8 border-2 border-blue-500/30 border-t-blue-500 rounded-full animate-spin" />
+  </div>
+);
 import { checkForAppUpdates, UpdateInfo } from './utils/updater.js';
 import { resolveApiUrl } from './utils/mobileBridge.js';
 import { useFileSystem } from './hooks/useFileSystem.js';
@@ -673,6 +681,7 @@ export function App() {
               label="Player de Vídeo"
               onReset={() => setSelectedVideoForView(null)}
             >
+            <Suspense fallback={<ViewLoadingFallback />}>
             <VideoPlayerView
               video={activePlayingMovie}
               allFiles={fs.allFiles}
@@ -742,6 +751,7 @@ export function App() {
                 }
               }}
             />
+            </Suspense>
             </ErrorBoundary>
           )}
 
@@ -752,6 +762,7 @@ export function App() {
               label="Player de Curso"
               onReset={() => setSelectedCourseForView(null)}
             >
+            <Suspense fallback={<ViewLoadingFallback />}>
             <CourseView
               course={activePlayingCourse}
               isPiPHidden={!isCourseVisibleInMain}
@@ -791,6 +802,7 @@ export function App() {
               }}
               onShowToast={showToast}
             />
+            </Suspense>
             </ErrorBoundary>
           )}
 
@@ -800,6 +812,7 @@ export function App() {
               compact
               label="Visualização"
             >
+            <Suspense fallback={<ViewLoadingFallback />}>
             <>
               {selectedBookForView ? (
                 /* Active Audiobook / E-Book Reader Studio */
@@ -1423,6 +1436,7 @@ export function App() {
             </div>
           )}
         </>
+            </Suspense>
             </ErrorBoundary>
       )}
 
@@ -1450,14 +1464,18 @@ export function App() {
       />
 
       {/* Universal File Viewer Modal */}
-      <FileViewerModal
-        file={activePreviewFile}
-        folderFiles={fs.files}
-        onClose={() => setActivePreviewFile(null)}
-        onSelectFile={(f) => setActivePreviewFile(f)}
-        onRetryUploadTelegram={(id) => fs.retryUploadToTelegram(id)}
-        retryingFileIds={fs.retryingFileIds}
-      />
+      {activePreviewFile && (
+        <Suspense fallback={null}>
+          <FileViewerModal
+            file={activePreviewFile}
+            folderFiles={fs.files}
+            onClose={() => setActivePreviewFile(null)}
+            onSelectFile={(f) => setActivePreviewFile(f)}
+            onRetryUploadTelegram={(id) => fs.retryUploadToTelegram(id)}
+            retryingFileIds={fs.retryingFileIds}
+          />
+        </Suspense>
+      )}
 
       {/* Login Required Warning Modal */}
       <LoginRequiredModal
@@ -1489,32 +1507,36 @@ export function App() {
       />
 
       {/* Cloud Sync & Backup Restore Modal */}
-      <SyncModal
-        isOpen={isSyncModalOpen}
-        onClose={() => setIsSyncModalOpen(false)}
-        telegramState={tg.authState}
-        manifestProgress={tg.manifestProgress || tg.authState.manifestSyncProgress}
-        onSyncToTelegram={tg.syncMetadata}
-        onRestoreFromTelegram={tg.restoreFromTelegram}
-        onRefreshItems={() => {
-          fs.refresh();
-          courses.refreshCourses();
-          books.refreshBooks();
-          comics.fetchComics();
-          videos.fetchVideos();
-          personalVideos.refresh();
-          recipes.refresh();
-          series.refreshAllSeries?.();
-          audioShows.refreshAllPodcasts?.();
-        }}
-        syncing={tg.syncing}
-        onUpdateStreamingMode={tg.updateStreamingMode}
-        onUpdateCacheDuration={tg.updateCacheDuration}
-        onClearCache={tg.clearLocalCache}
-        onAuditSaved={tg.auditSavedMessages}
-        onReconcileSaved={tg.reconcileMissingFiles}
-        onOpenAuth={() => setIsAuthModalOpen(true)}
-      />
+      {isSyncModalOpen && (
+        <Suspense fallback={null}>
+          <SyncModal
+            isOpen={isSyncModalOpen}
+            onClose={() => setIsSyncModalOpen(false)}
+            telegramState={tg.authState}
+            manifestProgress={tg.manifestProgress || tg.authState.manifestSyncProgress}
+            onSyncToTelegram={tg.syncMetadata}
+            onRestoreFromTelegram={tg.restoreFromTelegram}
+            onRefreshItems={() => {
+              fs.refresh();
+              courses.refreshCourses();
+              books.refreshBooks();
+              comics.fetchComics();
+              videos.fetchVideos();
+              personalVideos.refresh();
+              recipes.refresh();
+              series.refreshAllSeries?.();
+              audioShows.refreshAllPodcasts?.();
+            }}
+            syncing={tg.syncing}
+            onUpdateStreamingMode={tg.updateStreamingMode}
+            onUpdateCacheDuration={tg.updateCacheDuration}
+            onClearCache={tg.clearLocalCache}
+            onAuditSaved={tg.auditSavedMessages}
+            onReconcileSaved={tg.reconcileMissingFiles}
+            onOpenAuth={() => setIsAuthModalOpen(true)}
+          />
+        </Suspense>
+      )}
 
       {/* Folder Creation Modal */}
       <FolderModal
@@ -1943,30 +1965,38 @@ export function App() {
       />
 
       {/* Duplicate Files Detector & Cleaner Modal */}
-      <DuplicateFilesModal
-        isOpen={isDuplicatesModalOpen}
-        onClose={() => setIsDuplicatesModalOpen(false)}
-        currentFolderId={fs.currentFolderId}
-        currentFolderName={currentFolder?.name}
-        onDeleteDuplicate={async (fileId) => {
-          await fs.deleteItem(fileId, false, true);
-          refreshAllLibraries();
-        }}
-        onRefresh={() => {
-          fs.refresh();
-          refreshAllLibraries();
-        }}
-      />
+      {isDuplicatesModalOpen && (
+        <Suspense fallback={null}>
+          <DuplicateFilesModal
+            isOpen={isDuplicatesModalOpen}
+            onClose={() => setIsDuplicatesModalOpen(false)}
+            currentFolderId={fs.currentFolderId}
+            currentFolderName={currentFolder?.name}
+            onDeleteDuplicate={async (fileId) => {
+              await fs.deleteItem(fileId, false, true);
+              refreshAllLibraries();
+            }}
+            onRefresh={() => {
+              fs.refresh();
+              refreshAllLibraries();
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Global YouTube Importer Modal */}
-      <YouTubeImportModal
-        isOpen={isYouTubeModalOpen}
-        onClose={() => setIsYouTubeModalOpen(false)}
-        initialType={youtubeInitialType}
-        allFolders={fs.allFolders}
-        onImportSuccess={handleYouTubeImportSuccess}
-        onTrackTask={fs.trackRemoteTask}
-      />
+      {isYouTubeModalOpen && (
+        <Suspense fallback={null}>
+          <YouTubeImportModal
+            isOpen={isYouTubeModalOpen}
+            onClose={() => setIsYouTubeModalOpen(false)}
+            initialType={youtubeInitialType}
+            allFolders={fs.allFolders}
+            onImportSuccess={handleYouTubeImportSuccess}
+            onTrackTask={fs.trackRemoteTask}
+          />
+        </Suspense>
+      )}
 
       {/* Edit/Rename File & Folder Modal */}
       <EditItemModal
