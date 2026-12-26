@@ -78,6 +78,11 @@ import {
   buildTelegramFolderCaptionFromList,
   type TelegramCaptionFileInput,
 } from './db/folderHelpers.js';
+import {
+  addCategoryToList,
+  renameCategoryInList,
+  removeCategoryFromList,
+} from './db/categoryHelpers.js';
 
 export type { DatabaseSchema };
 export { fixUtf8Encoding, deepSanitizeUtf8, normalizeFolderName };
@@ -2411,39 +2416,25 @@ class Database {
   }
 
   public addBookCategory(category: string): string[] {
-    const trimmed = category.trim();
-    if (!trimmed) return this.getBookCategories();
-    const categories = this.getBookCategories();
-    if (!categories.includes(trimmed)) {
-      categories.push(trimmed);
-      this.data.bookCategories = categories;
+    const res = addCategoryToList(this.getBookCategories(), category);
+    if (res.changed) {
+      this.data.bookCategories = res.categories;
       this.save(this.data);
     }
     return this.data.bookCategories;
   }
 
   public updateBookCategory(oldCategory: string, newCategory: string): string[] {
-    const trimmedNew = newCategory.trim();
-    if (!trimmedNew) return this.getBookCategories();
-    const categories = this.getBookCategories();
-    const idx = categories.indexOf(oldCategory);
-    if (idx >= 0) {
-      categories[idx] = trimmedNew;
-      // Also update any books with this old category
-      if (this.data.books) {
-        this.data.books.forEach(b => {
-          if (b.category === oldCategory) b.category = trimmedNew;
-        });
-      }
-      this.data.bookCategories = categories;
+    const res = renameCategoryInList(this.getBookCategories(), oldCategory, newCategory, this.data.books);
+    if (res.changed) {
+      this.data.bookCategories = res.categories;
       this.save(this.data);
     }
     return this.data.bookCategories;
   }
 
   public deleteBookCategory(category: string): string[] {
-    const categories = this.getBookCategories();
-    this.data.bookCategories = categories.filter(c => c !== category);
+    this.data.bookCategories = removeCategoryFromList(this.getBookCategories(), category).categories;
     this.save(this.data);
     return this.data.bookCategories;
   }
@@ -2504,38 +2495,25 @@ class Database {
   }
 
   public addComicCategory(category: string): string[] {
-    const trimmed = category.trim();
-    if (!trimmed) return this.getComicCategories();
-    const categories = this.getComicCategories();
-    if (!categories.includes(trimmed)) {
-      categories.push(trimmed);
-      this.data.comicCategories = categories;
+    const res = addCategoryToList(this.getComicCategories(), category);
+    if (res.changed) {
+      this.data.comicCategories = res.categories;
       this.save(this.data);
     }
     return this.data.comicCategories;
   }
 
   public updateComicCategory(oldCategory: string, newCategory: string): string[] {
-    const trimmedNew = newCategory.trim();
-    if (!trimmedNew) return this.getComicCategories();
-    const categories = this.getComicCategories();
-    const idx = categories.indexOf(oldCategory);
-    if (idx >= 0) {
-      categories[idx] = trimmedNew;
-      if (this.data.comics) {
-        this.data.comics.forEach(c => {
-          if (c.category === oldCategory) c.category = trimmedNew;
-        });
-      }
-      this.data.comicCategories = categories;
+    const res = renameCategoryInList(this.getComicCategories(), oldCategory, newCategory, this.data.comics);
+    if (res.changed) {
+      this.data.comicCategories = res.categories;
       this.save(this.data);
     }
     return this.data.comicCategories;
   }
 
   public deleteComicCategory(category: string): string[] {
-    const categories = this.getComicCategories();
-    this.data.comicCategories = categories.filter(c => c !== category);
+    this.data.comicCategories = removeCategoryFromList(this.getComicCategories(), category).categories;
     this.save(this.data);
     return this.data.comicCategories;
   }
@@ -2691,38 +2669,25 @@ class Database {
   }
 
   public addVideoCategory(category: string): string[] {
-    const trimmed = category.trim();
-    if (!trimmed) return this.getVideoCategories();
-    const categories = this.getVideoCategories();
-    if (!categories.includes(trimmed)) {
-      categories.push(trimmed);
-      this.data.videoCategories = categories;
+    const res = addCategoryToList(this.getVideoCategories(), category);
+    if (res.changed) {
+      this.data.videoCategories = res.categories;
       this.save(this.data);
     }
     return this.data.videoCategories;
   }
 
   public updateVideoCategory(oldCategory: string, newCategory: string): string[] {
-    const trimmedNew = newCategory.trim();
-    if (!trimmedNew) return this.getVideoCategories();
-    const categories = this.getVideoCategories();
-    const idx = categories.indexOf(oldCategory);
-    if (idx >= 0) {
-      categories[idx] = trimmedNew;
-      if (this.data.videos) {
-        this.data.videos.forEach(v => {
-          if (v.category === oldCategory) v.category = trimmedNew;
-        });
-      }
-      this.data.videoCategories = categories;
+    const res = renameCategoryInList(this.getVideoCategories(), oldCategory, newCategory, this.data.videos);
+    if (res.changed) {
+      this.data.videoCategories = res.categories;
       this.save(this.data);
     }
     return this.data.videoCategories;
   }
 
   public deleteVideoCategory(category: string): string[] {
-    const categories = this.getVideoCategories();
-    this.data.videoCategories = categories.filter(c => c !== category);
+    this.data.videoCategories = removeCategoryFromList(this.getVideoCategories(), category).categories;
     this.save(this.data);
     return this.data.videoCategories;
   }
@@ -2883,38 +2848,25 @@ class Database {
   }
 
   public addPersonalVideoCategory(category: string): string[] {
-    const trimmed = category.trim();
-    if (!trimmed) return this.getPersonalVideoCategories();
-    const categories = this.getPersonalVideoCategories();
-    if (!categories.includes(trimmed)) {
-      categories.push(trimmed);
-      this.data.personalVideoCategories = categories;
+    const res = addCategoryToList(this.getPersonalVideoCategories(), category);
+    if (res.changed) {
+      this.data.personalVideoCategories = res.categories;
       this.save(this.data);
     }
     return this.data.personalVideoCategories;
   }
 
   public updatePersonalVideoCategory(oldCategory: string, newCategory: string): string[] {
-    const trimmedNew = newCategory.trim();
-    if (!trimmedNew) return this.getPersonalVideoCategories();
-    const categories = this.getPersonalVideoCategories();
-    const idx = categories.indexOf(oldCategory);
-    if (idx >= 0) {
-      categories[idx] = trimmedNew;
-      if (this.data.personalVideos) {
-        this.data.personalVideos.forEach(v => {
-          if (v.category === oldCategory) v.category = trimmedNew;
-        });
-      }
-      this.data.personalVideoCategories = categories;
+    const res = renameCategoryInList(this.getPersonalVideoCategories(), oldCategory, newCategory, this.data.personalVideos);
+    if (res.changed) {
+      this.data.personalVideoCategories = res.categories;
       this.save(this.data);
     }
     return this.data.personalVideoCategories;
   }
 
   public deletePersonalVideoCategory(category: string): string[] {
-    const categories = this.getPersonalVideoCategories();
-    this.data.personalVideoCategories = categories.filter(c => c !== category);
+    this.data.personalVideoCategories = removeCategoryFromList(this.getPersonalVideoCategories(), category).categories;
     this.save(this.data);
     return this.data.personalVideoCategories;
   }
@@ -3024,38 +2976,25 @@ class Database {
   }
 
   public addRecipeCategory(category: string): string[] {
-    const trimmed = category.trim();
-    if (!trimmed) return this.getRecipeCategories();
-    const categories = this.getRecipeCategories();
-    if (!categories.includes(trimmed)) {
-      categories.push(trimmed);
-      this.data.recipeCategories = categories;
+    const res = addCategoryToList(this.getRecipeCategories(), category);
+    if (res.changed) {
+      this.data.recipeCategories = res.categories;
       this.save(this.data);
     }
     return this.data.recipeCategories;
   }
 
   public updateRecipeCategory(oldCategory: string, newCategory: string): string[] {
-    const trimmedNew = newCategory.trim();
-    if (!trimmedNew) return this.getRecipeCategories();
-    const categories = this.getRecipeCategories();
-    const idx = categories.indexOf(oldCategory);
-    if (idx >= 0) {
-      categories[idx] = trimmedNew;
-      if (this.data.recipes) {
-        this.data.recipes.forEach(r => {
-          if (r.category === oldCategory) r.category = trimmedNew;
-        });
-      }
-      this.data.recipeCategories = categories;
+    const res = renameCategoryInList(this.getRecipeCategories(), oldCategory, newCategory, this.data.recipes);
+    if (res.changed) {
+      this.data.recipeCategories = res.categories;
       this.save(this.data);
     }
     return this.data.recipeCategories;
   }
 
   public deleteRecipeCategory(category: string): string[] {
-    const categories = this.getRecipeCategories();
-    this.data.recipeCategories = categories.filter(c => c !== category);
+    this.data.recipeCategories = removeCategoryFromList(this.getRecipeCategories(), category).categories;
     this.save(this.data);
     return this.data.recipeCategories;
   }
@@ -3241,38 +3180,25 @@ class Database {
   }
 
   public addSeriesCategory(category: string): string[] {
-    const trimmed = category.trim();
-    if (!trimmed) return this.getSeriesCategories();
-    const categories = this.getSeriesCategories();
-    if (!categories.includes(trimmed)) {
-      categories.push(trimmed);
-      this.data.seriesCategories = categories;
+    const res = addCategoryToList(this.getSeriesCategories(), category);
+    if (res.changed) {
+      this.data.seriesCategories = res.categories;
       this.save(this.data);
     }
     return this.data.seriesCategories;
   }
 
   public updateSeriesCategory(oldCategory: string, newCategory: string): string[] {
-    const trimmedNew = newCategory.trim();
-    if (!trimmedNew) return this.getSeriesCategories();
-    const categories = this.getSeriesCategories();
-    const idx = categories.indexOf(oldCategory);
-    if (idx >= 0) {
-      categories[idx] = trimmedNew;
-      if (this.data.series) {
-        this.data.series.forEach(s => {
-          if (s.category === oldCategory) s.category = trimmedNew;
-        });
-      }
-      this.data.seriesCategories = categories;
+    const res = renameCategoryInList(this.getSeriesCategories(), oldCategory, newCategory, this.data.series);
+    if (res.changed) {
+      this.data.seriesCategories = res.categories;
       this.save(this.data);
     }
     return this.data.seriesCategories;
   }
 
   public deleteSeriesCategory(category: string): string[] {
-    const categories = this.getSeriesCategories();
-    this.data.seriesCategories = categories.filter(c => c !== category);
+    this.data.seriesCategories = removeCategoryFromList(this.getSeriesCategories(), category).categories;
     this.save(this.data);
     return this.data.seriesCategories;
   }
@@ -3516,38 +3442,25 @@ class Database {
   }
 
   public addAudioCategory(category: string): string[] {
-    const trimmed = category.trim();
-    if (!trimmed) return this.getAudioCategories();
-    const categories = this.getAudioCategories();
-    if (!categories.includes(trimmed)) {
-      categories.push(trimmed);
-      this.data.audioCategories = categories;
+    const res = addCategoryToList(this.getAudioCategories(), category);
+    if (res.changed) {
+      this.data.audioCategories = res.categories;
       this.save(this.data);
     }
     return this.data.audioCategories;
   }
 
   public updateAudioCategory(oldCategory: string, newCategory: string): string[] {
-    const trimmedNew = newCategory.trim();
-    if (!trimmedNew) return this.getAudioCategories();
-    const categories = this.getAudioCategories();
-    const idx = categories.indexOf(oldCategory);
-    if (idx >= 0) {
-      categories[idx] = trimmedNew;
-      if (this.data.audioShows) {
-        this.data.audioShows.forEach(a => {
-          if (a.category === oldCategory) a.category = trimmedNew;
-        });
-      }
-      this.data.audioCategories = categories;
+    const res = renameCategoryInList(this.getAudioCategories(), oldCategory, newCategory, this.data.audioShows);
+    if (res.changed) {
+      this.data.audioCategories = res.categories;
       this.save(this.data);
     }
     return this.data.audioCategories;
   }
 
   public deleteAudioCategory(category: string): string[] {
-    const categories = this.getAudioCategories();
-    this.data.audioCategories = categories.filter(c => c !== category);
+    this.data.audioCategories = removeCategoryFromList(this.getAudioCategories(), category).categories;
     this.save(this.data);
     return this.data.audioCategories;
   }
@@ -5122,38 +5035,25 @@ class Database {
   }
 
   public addAdultCategory(category: string): string[] {
-    const trimmed = category.trim();
-    if (!trimmed) return this.getAdultCategories();
-    const categories = this.getAdultCategories();
-    if (!categories.includes(trimmed)) {
-      categories.push(trimmed);
-      this.data.adultCategories = categories;
+    const res = addCategoryToList(this.getAdultCategories(), category);
+    if (res.changed) {
+      this.data.adultCategories = res.categories;
       this.save(this.data);
     }
     return this.data.adultCategories;
   }
 
   public updateAdultCategory(oldCategory: string, newCategory: string): string[] {
-    const trimmedNew = newCategory.trim();
-    if (!trimmedNew) return this.getAdultCategories();
-    const categories = this.getAdultCategories();
-    const idx = categories.indexOf(oldCategory);
-    if (idx >= 0) {
-      categories[idx] = trimmedNew;
-      if (this.data.adultVideos) {
-        this.data.adultVideos.forEach(v => {
-          if (v.category === oldCategory) v.category = trimmedNew;
-        });
-      }
-      this.data.adultCategories = categories;
+    const res = renameCategoryInList(this.getAdultCategories(), oldCategory, newCategory, this.data.adultVideos);
+    if (res.changed) {
+      this.data.adultCategories = res.categories;
       this.save(this.data);
     }
     return this.data.adultCategories;
   }
 
   public deleteAdultCategory(category: string): string[] {
-    const categories = this.getAdultCategories();
-    this.data.adultCategories = categories.filter(c => c !== category);
+    this.data.adultCategories = removeCategoryFromList(this.getAdultCategories(), category).categories;
     this.save(this.data);
     return this.data.adultCategories;
   }
