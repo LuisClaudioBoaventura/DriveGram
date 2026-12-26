@@ -14,6 +14,7 @@ import { db, UPLOADS_DIR_DB } from './database.js';
 import { buildCoversZip, extractCoversZip } from './coversStore.js';
 import { getCorsHeadersForOrigin } from './utils/security.js';
 import { StreamChunkCache } from './telegram/streamChunkCache.js';
+import { FileLocationCache } from './telegram/fileLocationCache.js';
 import { formatBytes } from '../src/utils/formatters.js';
 
 export const telegramEvents = new EventEmitter();
@@ -86,12 +87,11 @@ class TelegramService {
   // Each Range request from the browser would previously do 1 getMessages RTT (~200-500ms).
   // Cache TTL: 30 minutes. Invalidated on FILEREF errors or explicit eviction.
   private static readonly FILE_LOCATION_CACHE_TTL_MS = 30 * 60 * 1000;
-  private fileLocationCache = new Map<number, {
-    fileLocation: any;
-    dcId: number | undefined;
-    fileSize: number;
-    cachedAt: number;
-  }>();
+  private static readonly MAX_CACHED_FILE_LOCATIONS = 500;
+  private fileLocationCache = new FileLocationCache(
+    TelegramService.MAX_CACHED_FILE_LOCATIONS,
+    TelegramService.FILE_LOCATION_CACHE_TTL_MS
+  );
 
   // ---- In-Memory Stream Chunk Cache (LRU) & Prefetch Pipeline ----
   // Keeps recent video chunks in memory to instantly serve browser range probes,
@@ -107,13 +107,7 @@ class TelegramService {
   );
 
   public getCachedFileLocation(messageId: number) {
-    const entry = this.fileLocationCache.get(messageId);
-    if (!entry) return null;
-    if (Date.now() - entry.cachedAt > TelegramService.FILE_LOCATION_CACHE_TTL_MS) {
-      this.fileLocationCache.delete(messageId);
-      return null;
-    }
-    return entry;
+    return this.fileLocationCache.get(messageId);
   }
 
   public evictFileLocationCache(messageId: number): void {
@@ -2394,8 +2388,7 @@ class TelegramService {
         this.fileLocationCache.set(messageId, {
           fileLocation,
           dcId,
-          fileSize,
-          cachedAt: Date.now()
+          fileSize
         });
       }
 
