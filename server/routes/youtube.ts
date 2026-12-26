@@ -1,12 +1,14 @@
 import fs from 'fs';
 import path from 'path';
 import type express from 'express';
+import type { db as dbInstance } from '../database.js';
+import type { telegramService as telegramServiceInstance } from '../telegram.js';
 import { parseYouTubeUrl, extractYouTubeVideoId } from '../youtube-parser.js';
 import { downloadYouTubeVideoToFile } from '../youtube-downloader.js';
 
 export interface YouTubeRouteDeps {
-  db: any;
-  telegramService: any;
+  db: typeof dbInstance;
+  telegramService: typeof telegramServiceInstance;
   activeUploadsMap: Map<string, any>;
   uploadsDir: string;
 }

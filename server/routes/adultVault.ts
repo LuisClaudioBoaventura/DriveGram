@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import type express from 'express';
+import type { db as dbInstance } from '../database.js';
 
 const ADULT_VAULT_SESSION_TTL_MS = 30 * 60 * 1000; // 30 min (sliding)
 const ADULT_VAULT_COOKIE_NAME = 'drivegram_vault_session';
@@ -110,7 +111,7 @@ export function requireAdultVaultSession(req: express.Request, res: express.Resp
 }
 
 export interface AdultVaultRouteDeps {
-  db: any;
+  db: typeof dbInstance;
   authRateLimiter: express.RequestHandler;
 }
 

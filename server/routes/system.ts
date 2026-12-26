@@ -3,6 +3,7 @@ import path from 'path';
 import os from 'os';
 import { spawn } from 'child_process';
 import type express from 'express';
+import type { db as dbInstance } from '../database.js';
 import {
   getSafeFilePath,
   isSemVer,
@@ -12,7 +13,7 @@ import {
 } from '../utils/security.js';
 
 export interface SystemRouteDeps {
-  db: any;
+  db: typeof dbInstance;
   uploadsDir: string;
   baseDir: string;
   getSafeUploadPath: (fileName: string) => string;
