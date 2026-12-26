@@ -70,6 +70,14 @@ import {
   type DuplicateGroup,
   type DuplicateCheckResult,
 } from './db/duplicates.js';
+import {
+  getFolderHierarchyFromList,
+  getFolderPathStringFromList,
+  getFolderPathArrayFromList,
+  buildTelegramFileCaption,
+  buildTelegramFolderCaptionFromList,
+  type TelegramCaptionFileInput,
+} from './db/folderHelpers.js';
 
 export type { DatabaseSchema };
 export { fixUtf8Encoding, deepSanitizeUtf8, normalizeFolderName };
@@ -1527,28 +1535,15 @@ class Database {
   }
 
   public getFolderHierarchy(folderId: string | null): FolderItem[] {
-    const chain: FolderItem[] = [];
-    let currId = folderId;
-    const visited = new Set<string>();
-    while (currId && !visited.has(currId)) {
-      visited.add(currId);
-      const folder = this.data.folders.find(f => f.id === currId);
-      if (!folder) break;
-      chain.unshift(folder);
-      currId = folder.parentId;
-    }
-    return chain;
+    return getFolderHierarchyFromList(this.data.folders, folderId);
   }
 
   public getFolderPathString(folderId: string | null): string {
-    const chain = this.getFolderHierarchy(folderId);
-    if (chain.length === 0) return 'Raiz';
-    return chain.map(f => f.name).join(' / ');
+    return getFolderPathStringFromList(this.data.folders, folderId);
   }
 
   public getFolderPathArray(folderId: string | null): string[] {
-    const chain = this.getFolderHierarchy(folderId);
-    return chain.map(f => f.name);
+    return getFolderPathArrayFromList(this.data.folders, folderId);
   }
 
   public ensureFolderPath(pathSegments: string[], defaultColor = '#0284c7'): string | null {
@@ -1575,67 +1570,12 @@ class Database {
     return currentParentId;
   }
 
-  public buildTelegramCaption(file: {
-    id?: string;
-    name: string;
-    size: number;
-    parentId?: string | null;
-    type?: string;
-    mimeType?: string;
-    tags?: string[];
-  }): string {
-    const folder = file.parentId ? this.getFolderById(file.parentId) : undefined;
-    const folderName = folder ? folder.name : 'Raiz';
-    const folderPath = this.getFolderPathString(file.parentId || null);
-    const pathArray = this.getFolderPathArray(file.parentId || null);
-    const parentFolder = folder?.parentId ? this.getFolderById(folder.parentId) : undefined;
-    const mbSize = (file.size / (1024 * 1024)).toFixed(2);
-
-    let caption = `📁 DriveGram File\n` +
-      `📄 Nome: ${file.name}\n` +
-      (file.id ? `🆔 Arquivo ID: ${file.id}\n` : '') +
-      `📦 Tamanho: ${mbSize} MB (${file.size} B)\n` +
-      (file.type ? `🎞️ Tipo: ${file.type}${file.mimeType ? ` | mime: ${file.mimeType}` : ''}\n` : '') +
-      `📂 Caminho: ${folderPath}\n` +
-      `🏷️ Pasta: ${folderName}\n` +
-      (file.parentId ? `🔖 Pasta ID: ${file.parentId}\n` : '') +
-      (parentFolder ? `🔗 Pasta Pai ID: ${parentFolder.id}\n` : '') +
-      (file.tags && file.tags.length > 0 ? `🏷️ Tags: ${file.tags.join(', ')}\n` : '');
-
-    const metaTag = `#drivegram_meta:${JSON.stringify({
-      v: 2,
-      fid: file.id || undefined,
-      pid: file.parentId || null,
-      path: pathArray,
-      type: file.type || undefined
-    })}`;
-
-    if ((caption + metaTag).length <= 1020) {
-      caption += metaTag;
-    }
-
-    return caption;
+  public buildTelegramCaption(file: TelegramCaptionFileInput): string {
+    return buildTelegramFileCaption(this.data.folders, file);
   }
 
   public buildTelegramFolderCaption(folderId: string): string {
-    const folder = this.getFolderById(folderId);
-    if (!folder) return '';
-    const folderPath = this.getFolderPathString(folder.id);
-    const pathArray = this.getFolderPathArray(folder.id);
-
-    return `📁 DriveGram Folder\n` +
-      `📁 Nome: ${folder.name}\n` +
-      `🆔 Pasta ID: ${folder.id}\n` +
-      `📂 Caminho: ${folderPath}\n` +
-      (folder.parentId ? `🔗 Pasta Pai ID: ${folder.parentId}\n` : '') +
-      (folder.color ? `🎨 Cor: ${folder.color}\n` : '') +
-      `#drivegram_folder_meta:${JSON.stringify({
-        id: folder.id,
-        name: folder.name,
-        parentId: folder.parentId,
-        path: pathArray,
-        color: folder.color
-      })}`;
+    return buildTelegramFolderCaptionFromList(this.data.folders, folderId);
   }
 
   public createFolder(name: string, parentId: string | null = null, color?: string, description?: string): FolderItem {
