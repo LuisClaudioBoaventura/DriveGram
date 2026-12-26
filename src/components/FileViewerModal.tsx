@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { formatBytes as formatBytesBase } from '../utils/formatters.js';
 import { 
   X, 
   Download, 
@@ -169,13 +170,7 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
     }
   };
 
-  const formatBytes = (bytes: number) => {
-    if (bytes === 0) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
-  };
+  const formatBytes = (bytes: number) => formatBytesBase(bytes, 1);
 
   const formatSeconds = (sec: number) => {
     const m = Math.floor(sec / 60);

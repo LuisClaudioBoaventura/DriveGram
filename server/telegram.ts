@@ -14,16 +14,9 @@ import { db, UPLOADS_DIR_DB } from './database.js';
 import { buildCoversZip, extractCoversZip } from './coversStore.js';
 import { getCorsHeadersForOrigin } from './utils/security.js';
 import { StreamChunkCache } from './telegram/streamChunkCache.js';
+import { formatBytes } from '../src/utils/formatters.js';
 
 export const telegramEvents = new EventEmitter();
-
-function formatBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
-}
 
 const toBigInt = (v: any) => {
   const fn = typeof bigInt === 'function' ? bigInt : (bigInt as any).default;

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { formatBytes as formatBytesBase } from '../utils/formatters.js';
 import { 
   DownloadCloud, 
   Film, 
@@ -110,13 +111,7 @@ function getItemInfo(file: DriveItem) {
 }
 
 function formatBytes(bytes: number, decimals = 1): string {
-  if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 MB';
-  const k = 1024;
-  const dm = decimals < 0 ? 0 : decimals;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  const safeI = Math.min(sizes.length - 1, Math.max(0, i));
-  return `${parseFloat((bytes / Math.pow(k, safeI)).toFixed(dm))} ${sizes[safeI]}`;
+  return formatBytesBase(bytes, decimals, '0 MB');
 }
 
 function calculateEta(transferred: number, total: number, speedStr: string): string {

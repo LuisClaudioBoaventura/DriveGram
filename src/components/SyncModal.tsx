@@ -47,6 +47,7 @@ import { UploadSoundSection } from './UploadSoundSection.js';
 import { PlaybackModeSection } from './PlaybackModeSection.js';
 import { AuditSavedSection } from './AuditSavedSection.js';
 import { CloudSyncSection } from './CloudSyncSection.js';
+import { formatBytes } from '../utils/formatters.js';
 import { useTranslation } from '../i18n/index.js';
 import { useTheme } from '../utils/theme.js';
 import { 
@@ -487,14 +488,6 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     } finally {
       setSavingDuration(false);
     }
-  };
-
-  const formatBytes = (bytes: number) => {
-    if (!bytes || bytes <= 0) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
   };
 
   const presets: Array<{ label: string; value: number; unit: 'minutes' | 'hours' | 'days' }> = [
