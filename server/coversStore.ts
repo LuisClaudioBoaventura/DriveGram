@@ -33,6 +33,7 @@ const COVER_FIELD_KEYS = new Set([
   'thumbnailUrl',
   'avatar',
   'poster',
+  'Poster',
   'bannerImage',
 ]);
 

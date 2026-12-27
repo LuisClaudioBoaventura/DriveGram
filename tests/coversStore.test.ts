@@ -50,12 +50,14 @@ describe('server/coversStore', () => {
 
       const data = {
         videos: [{ id: 'v1', coverImage: ONE_PIXEL_PNG_DATA_URL }],
-        books: [{ id: 'b1', coverImage: 'https://example.com/keep.jpg' }]
+        books: [{ id: 'b1', coverImage: 'https://example.com/keep.jpg' }],
+        series: [{ id: 's1', Poster: ONE_PIXEL_PNG_DATA_URL }]
       };
       const result = externalizeCoversInData(data, tmp);
       assert.equal(result.changed, true);
-      assert.equal(result.convertedCount, 1);
+      assert.equal(result.convertedCount, 2);
       assert.ok(data.videos[0].coverImage.startsWith(HASH_COVER_URL_PREFIX));
+      assert.ok(data.series[0].Poster.startsWith(HASH_COVER_URL_PREFIX));
       assert.equal(data.books[0].coverImage, 'https://example.com/keep.jpg');
 
       const refs = collectReferencedCoverFiles(data);

@@ -1,7 +1,12 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import zlib from 'zlib';
+import { promisify } from 'util';
 import { fileURLToPath } from 'url';
+
+const gzipAsync = promisify(zlib.gzip);
+const gunzipAsync = promisify(zlib.gunzip);
 import { TelegramClient, Api } from 'telegram';
 import { LAYER } from 'telegram/tl/AllTLObjects.js';
 import { NewMessage } from 'telegram/events/index.js';
@@ -1167,7 +1172,10 @@ class TelegramService {
           if (msg.media && (msg.media as any).document) {
             const doc = (msg.media as any).document;
             const fileNameAttr = doc.attributes?.find((attr: any) => attr.fileName);
-            if (fileNameAttr && fileNameAttr.fileName === 'drivegram_metadata.json') {
+            if (
+              fileNameAttr &&
+              (fileNameAttr.fileName === 'drivegram_metadata.json' || fileNameAttr.fileName === 'drivegram_metadata.json.gz')
+            ) {
               return msg;
             }
           }
@@ -1195,8 +1203,15 @@ class TelegramService {
       if (!fs.existsSync(tempPath) || fs.statSync(tempPath).size === 0) {
         return null;
       }
-      const content = await fs.promises.readFile(tempPath, 'utf-8');
-      return JSON.parse(content) as DriveGramSyncManifest;
+      const rawBuf = await fs.promises.readFile(tempPath);
+      const isGzip = rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b;
+      const jsonBuf = isGzip ? await gunzipAsync(rawBuf) : rawBuf;
+      if (isGzip) {
+        console.log(`[DriveGram Manifest Download] Manifesto descompactado: ${formatBytes(rawBuf.length)} → ${formatBytes(jsonBuf.length)}.`);
+      } else {
+        console.log(`[DriveGram Manifest Download] Manifesto JSON recebido: ${formatBytes(rawBuf.length)}.`);
+      }
+      return JSON.parse(jsonBuf.toString('utf-8')) as DriveGramSyncManifest;
     } catch (err: any) {
       console.warn(`[DriveGram Manifest Download] Falha ao baixar/parsear manifesto da mensagem ${messageId}:`, err?.message || err);
       return null;
@@ -1315,13 +1330,25 @@ class TelegramService {
 
       const caption = `📁 #drivegram_metadata_sync\n📅 Atualizado em: ${new Date().toLocaleString('pt-BR')}\nPastas: ${manifest.folders.length} | Arquivos: ${manifest.files.length} | Cursos: ${courseCount} | Livros: ${bookCount}`;
 
-      // Salva o manifesto em disco para envio seguro via stream no GramJS
-      // (Arquivos > 20MB exigem caminho em disco para que o GramJS particione o upload sem erros de CustomBuffer)
-      const tempManifestPath = path.join(DATA_DIR, 'drivegram_metadata.json');
-      await fs.promises.writeFile(tempManifestPath, manifestJson, 'utf-8');
+      // Comprime o manifesto com gzip (tipicamente -75% a -85% no tamanho de upload/download)
+      const manifestRawBuf = Buffer.from(manifestJson, 'utf-8');
+      const manifestGzBuf = await gzipAsync(manifestRawBuf, { level: 6 });
+      const uploadSizeBytes = manifestGzBuf.length;
+      const savingsPct = manifestSizeBytes > 0
+        ? Math.round((1 - uploadSizeBytes / manifestSizeBytes) * 100)
+        : 0;
+
+      // Salva o manifesto comprimido em disco para envio seguro via stream no GramJS
+      const tempManifestPath = path.join(DATA_DIR, 'drivegram_metadata.json.gz');
+      await fs.promises.writeFile(tempManifestPath, manifestGzBuf);
+      // Mantém também um snapshot descomprimido local caso ferramentas externas consultem drivegram_metadata.json
+      const localPlainManifestPath = path.join(DATA_DIR, 'drivegram_metadata.json');
+      fs.promises.writeFile(localPlainManifestPath, manifestRawBuf).catch(() => {});
+
+      console.log(`[DriveGram Auto-Backup] Manifesto compactado: ${formatBytes(manifestSizeBytes)} → ${formatBytes(uploadSizeBytes)} (-${savingsPct}%).`);
 
       const ulStart = Date.now();
-      const syncWorkers = manifestSizeBytes > 512 * 1024
+      const syncWorkers = uploadSizeBytes > 512 * 1024
         ? await this.ensureUploadSenderPool(client, 8)
         : 1;
       const sent = await client.sendFile('me', {
@@ -1331,17 +1358,17 @@ class TelegramService {
         progressCallback: (p: any) => {
           if (typeof p === 'number') {
             const pct = Math.min(Math.round(p * 100), 99);
-            const transferred = Math.round(manifestSizeBytes * p);
+            const transferred = Math.round(uploadSizeBytes * p);
             const elapsedSec = Math.max(0.1, (Date.now() - ulStart) / 1000);
             const speed = `${((transferred / (1024 * 1024)) / elapsedSec).toFixed(2)} MB/s`;
             const overallProgress = Math.min(95, Math.round(15 + (pct * 0.8)));
             this.updateManifestProgress({
               status: 'uploading',
               source: force ? 'manual' : 'debounce-auto',
-              phase: `Enviando manifesto JSON (${pct}% • ${formatBytes(transferred)} / ${formatBytes(manifestSizeBytes)})...`,
+              phase: `Enviando manifesto (${pct}% • ${formatBytes(transferred)} / ${formatBytes(uploadSizeBytes)})...`,
               progress: overallProgress,
               transferredBytes: transferred,
-              totalBytes: manifestSizeBytes,
+              totalBytes: uploadSizeBytes,
               speed
             });
           }
@@ -1514,6 +1541,18 @@ class TelegramService {
       const referenced = db.getReferencedCoverFiles();
       if (referenced.size === 0) {
         return { success: true, skipped: true, fileCount: 0, message: 'Nenhuma capa hash referenciada para sincronizar.' };
+      }
+
+      // Proteção anti-regressão: evita que um dispositivo com cache parcial sobrescreva o pacote completo no Telegram
+      const missingLocal = db.getMissingLocalCoverFiles();
+      if (!force && missingLocal.length > 0) {
+        console.warn(`[DriveGram Covers Sync] Bloqueado envio parcial: ${missingLocal.length} capa(s) referenciada(s) ausente(s) localmente. Restaure do Telegram antes de reenviar.`);
+        return {
+          success: true,
+          skipped: true,
+          fileCount: 0,
+          message: `Envio parcial ignorado (${missingLocal.length} capa(s) ausente(s) localmente).`,
+        };
       }
 
       const bundle = await buildCoversZip(UPLOADS_DIR_DB, tempZipPath, referenced);
