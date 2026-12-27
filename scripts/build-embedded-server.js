@@ -64,7 +64,49 @@ const __dirname = __esbuild_path.dirname(__filename);
 });
 
 console.log('[build-embedded] Bundle created at', bundleOutPath);
-const bundleContent = fs.readFileSync(bundleOutPath, 'utf8');
+let bundleContent = fs.readFileSync(bundleOutPath, 'utf8');
+
+// ---- 1.1 Patch Unicode property escapes (\p{...}) for Node.js Mobile (no-ICU V8) ----
+// @red-mobile/nodejs-mobile-cordova embeds Node.js 18.17.1 built without full ICU tables,
+// so regex literals using \p{...} throw SyntaxError at ESM parse time and prevent startup.
+const unicodeRegexPatches = [
+  {
+    name: 'youtubei.js CommentView.translate()',
+    pattern: '/[^\\p{L}\\p{N}\\p{P}\\p{Z}]/gu',
+    replacement: '/[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[\\u2600-\\u27BF\\uFE0F\\u200D]/g',
+  },
+  {
+    name: 'youtubei.js Text emoji matcher',
+    pattern: 'new RegExp("^(?:\\\\p{Emoji}|\\\\u200d)+$", "u")',
+    replacement: 'new RegExp("^(?:[\\\\uD83C-\\\\uDBFF][\\\\uDC00-\\\\uDFFF]|[\\\\u2600-\\\\u27BF\\\\uFE0F\\\\u200D\\\\u20E3\\\\u2300-\\\\u23FF\\\\u2B50\\\\u2B55])+$")',
+  },
+];
+
+let patchCount = 0;
+for (const patch of unicodeRegexPatches) {
+  if (bundleContent.includes(patch.pattern)) {
+    bundleContent = bundleContent.split(patch.pattern).join(patch.replacement);
+    patchCount++;
+    console.log(`[build-embedded] Patched Unicode property escape (${patch.name})`);
+  }
+}
+
+const remainingUnicodeEscapes = [];
+const bundleLines = bundleContent.split('\n');
+for (let i = 0; i < bundleLines.length; i++) {
+  if (/\\[pP]\{/.test(bundleLines[i])) {
+    remainingUnicodeEscapes.push(`  line ${i + 1}: ${bundleLines[i].trim().slice(0, 140)}`);
+  }
+}
+if (remainingUnicodeEscapes.length > 0) {
+  throw new Error(
+    `[build-embedded] FATAL: Found unsupported Unicode property escapes (\\p{...}/\\P{...}) in server bundle (breaks Node.js Mobile without ICU):\n` +
+      remainingUnicodeEscapes.slice(0, 10).join('\n')
+  );
+}
+if (patchCount > 0) {
+  console.log(`[build-embedded] ✅ Applied ${patchCount} no-ICU regex patch(es); 0 remaining \\p{}/\\P{} escapes.`);
+}
 
 // ---- 2. Generate main.js entry point ----
 const mainJs = `// DriveGram — Embedded Server Entry Point (Node.js Mobile)
