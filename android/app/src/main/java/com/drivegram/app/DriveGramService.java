@@ -10,9 +10,6 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
-import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -58,10 +55,6 @@ public class DriveGramService extends Service {
 
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
-    private AudioManager audioManager;
-    private AudioFocusRequest audioFocusRequest;
-    private boolean hasAudioFocus = false;
-    private boolean resumeOnFocusGain = false;
 
     private MediaSession mediaSession;
     private NotificationManager notificationManager;
@@ -78,41 +71,12 @@ public class DriveGramService extends Service {
     private boolean currentHasPrev = false;
     private boolean isForeground = false;
 
-    private final AudioManager.OnAudioFocusChangeListener audioFocusChangeListener = focusChange -> {
-        switch (focusChange) {
-            case AudioManager.AUDIOFOCUS_LOSS:
-                hasAudioFocus = false;
-                resumeOnFocusGain = false;
-                if (currentIsPlaying) {
-                    MainActivity.dispatchMediaAction("pause", -1);
-                }
-                break;
-            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
-            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
-                if (currentIsPlaying) {
-                    resumeOnFocusGain = true;
-                    MainActivity.dispatchMediaAction("pause", -1);
-                }
-                break;
-            case AudioManager.AUDIOFOCUS_GAIN:
-                hasAudioFocus = true;
-                if (resumeOnFocusGain) {
-                    resumeOnFocusGain = false;
-                    MainActivity.dispatchMediaAction("play", -1);
-                }
-                break;
-            default:
-                break;
-        }
-    };
-
     @Override
     public void onCreate() {
         super.onCreate();
         Log.d(TAG, "DriveGramService created");
 
         notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         artworkExecutor = Executors.newSingleThreadExecutor();
 
         createNotificationChannel();
@@ -163,7 +127,9 @@ public class DriveGramService extends Service {
         } catch (Throwable t) {
             Log.w(TAG, "WifiLock acquire notice: " + t.getMessage());
         }
-        requestAudioFocus();
+        // NOTE: AudioFocus is intentionally NOT requested here.
+        // Chromium WebView already manages Android AudioFocus via AudioFocusDelegate;
+        // requesting it separately causes AUDIOFOCUS_LOSS ping-pong that immediately pauses playback.
     }
 
     private void releasePlaybackLocks() {
@@ -177,49 +143,6 @@ public class DriveGramService extends Service {
                 wifiLock.release();
             }
         } catch (Throwable ignored) {}
-    }
-
-    private void requestAudioFocus() {
-        if (audioManager == null || hasAudioFocus) return;
-        try {
-            int result;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (audioFocusRequest == null) {
-                    AudioAttributes attrs = new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build();
-                    audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                        .setAudioAttributes(attrs)
-                        .setOnAudioFocusChangeListener(audioFocusChangeListener)
-                        .setWillPauseWhenDucked(true)
-                        .build();
-                }
-                result = audioManager.requestAudioFocus(audioFocusRequest);
-            } else {
-                result = audioManager.requestAudioFocus(
-                    audioFocusChangeListener,
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.AUDIOFOCUS_GAIN
-                );
-            }
-            hasAudioFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
-        } catch (Throwable t) {
-            Log.w(TAG, "AudioFocus request notice: " + t.getMessage());
-        }
-    }
-
-    private void abandonAudioFocus() {
-        if (audioManager == null) return;
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
-                audioManager.abandonAudioFocusRequest(audioFocusRequest);
-            } else {
-                audioManager.abandonAudioFocus(audioFocusChangeListener);
-            }
-        } catch (Throwable ignored) {}
-        hasAudioFocus = false;
-        resumeOnFocusGain = false;
     }
 
     private void initMediaSession() {
@@ -576,7 +499,6 @@ public class DriveGramService extends Service {
     private void stopMediaAndService() {
         currentIsPlaying = false;
         releasePlaybackLocks();
-        abandonAudioFocus();
         if (mediaSession != null) {
             try {
                 mediaSession.setActive(false);
@@ -604,7 +526,6 @@ public class DriveGramService extends Service {
         super.onDestroy();
         Log.d(TAG, "DriveGramService destroyed");
         releasePlaybackLocks();
-        abandonAudioFocus();
         if (mediaSession != null) {
             try {
                 mediaSession.setActive(false);
