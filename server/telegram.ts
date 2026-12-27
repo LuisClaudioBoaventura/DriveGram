@@ -76,6 +76,8 @@ class TelegramService {
   private hasPendingSyncRequest: boolean = false;
   private lastSentMetadataMessageId: number | null = null;
   private lastUploadedManifestHash: string | null = null;
+  private lastCloudUploadAt: number = 0;
+  private pendingCooldownTimer: NodeJS.Timeout | null = null;
   private isUploadingFile: boolean = false;
   private uploadMutex: Promise<any> = Promise.resolve();
   private activeUploadCount: number = 0;
@@ -574,7 +576,9 @@ class TelegramService {
 
           const caption = msg.message || '';
           const isMetadataSync = caption.includes('#drivegram_metadata_sync') ||
-            ((msg.media as any)?.document?.attributes?.some((a: any) => a.fileName === 'drivegram_metadata.json'));
+            ((msg.media as any)?.document?.attributes?.some((a: any) =>
+              a.fileName === 'drivegram_metadata.json' || a.fileName === 'drivegram_metadata.json.gz'
+            ));
 
           if (!isMetadataSync) return;
 
@@ -1248,6 +1252,31 @@ class TelegramService {
       return { success: false, message: 'Envio de metadados já em andamento. Alterações enfileiradas para o próximo ciclo.' };
     }
 
+    // Cooldown adaptativo para envios automáticos (evita uploads repetidos durante navegação/reprodução no mobile)
+    const isEmbedded = process.env.DRIVEGRAM_EMBEDDED === '1';
+    const minCooldownMs = isEmbedded ? 3 * 60 * 1000 : 45 * 1000;
+    if (!force && this.lastCloudUploadAt > 0) {
+      const elapsed = Date.now() - this.lastCloudUploadAt;
+      if (elapsed < minCooldownMs) {
+        const waitMs = Math.max(1000, minCooldownMs - elapsed);
+        if (!this.pendingCooldownTimer) {
+          this.pendingCooldownTimer = setTimeout(() => {
+            this.pendingCooldownTimer = null;
+            this.syncMetadataToTelegram().catch(() => {});
+          }, waitMs);
+          if (typeof this.pendingCooldownTimer.unref === 'function') {
+            this.pendingCooldownTimer.unref();
+          }
+          console.log(`[DriveGram Auto-Backup] Cooldown ativo (${Math.ceil(waitMs / 1000)}s restantes). Alterações agrupadas para o próximo envio.`);
+        }
+        return { success: true, message: `Backup em nuvem aguardando cooldown (${Math.ceil(waitMs / 1000)}s).` };
+      }
+    }
+    if (this.pendingCooldownTimer) {
+      clearTimeout(this.pendingCooldownTimer);
+      this.pendingCooldownTimer = null;
+    }
+
     // Trava imediatamente antes de serializar o manifesto para evitar chamadas concorrentes duplicadas
     this.isSyncingMetadata = true;
 
@@ -1377,6 +1406,7 @@ class TelegramService {
 
       this.lastSentMetadataMessageId = sent.id;
       this.lastUploadedManifestHash = manifestHash;
+      this.lastCloudUploadAt = Date.now();
 
       db.updateSettings({
         lastSyncDate: new Date().toISOString(),
@@ -1431,9 +1461,17 @@ class TelegramService {
       this.scheduleUploadPoolRelease(60 * 1000);
       if (this.hasPendingSyncRequest) {
         this.hasPendingSyncRequest = false;
-        setTimeout(() => {
+        const retryDelayMs = process.env.DRIVEGRAM_EMBEDDED === '1' ? 30_000 : 15_000;
+        if (this.pendingCooldownTimer) {
+          clearTimeout(this.pendingCooldownTimer);
+        }
+        this.pendingCooldownTimer = setTimeout(() => {
+          this.pendingCooldownTimer = null;
           this.syncMetadataToTelegram().catch(() => {});
-        }, 8000);
+        }, retryDelayMs);
+        if (typeof this.pendingCooldownTimer.unref === 'function') {
+          this.pendingCooldownTimer.unref();
+        }
       }
     }
   }

@@ -611,13 +611,16 @@ class Database {
     this.cloudBackupCallback = cb;
   }
 
-  public scheduleAutoBackup(debounceMs = 6000) {
+  public scheduleAutoBackup(debounceMs?: number) {
+    const isEmbedded = process.env.DRIVEGRAM_EMBEDDED === '1';
+    const effectiveDebounceMs = debounceMs ?? (isEmbedded ? 60_000 : 15_000);
     if (this.autoBackupDebounceTimer) {
       clearTimeout(this.autoBackupDebounceTimer);
     }
     this.autoBackupDebounceTimer = setTimeout(() => {
+      this.autoBackupDebounceTimer = null;
       this.executeAutoBackup();
-    }, debounceMs);
+    }, effectiveDebounceMs);
     if (this.autoBackupDebounceTimer && typeof this.autoBackupDebounceTimer.unref === 'function') {
       this.autoBackupDebounceTimer.unref();
     }
