@@ -1,5 +1,6 @@
 package com.drivegram.app;
 
+import android.Manifest;
 import android.app.DownloadManager;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
@@ -8,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -18,10 +20,17 @@ import android.view.KeyEvent;
 import android.webkit.JavascriptInterface;
 import android.widget.Toast;
 
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import androidx.core.splashscreen.SplashScreen;
 
 import com.getcapacitor.BridgeActivity;
+
+import java.lang.ref.WeakReference;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -37,8 +46,30 @@ public class MainActivity extends BridgeActivity {
     private static final String TAG = "DriveGram";
     private static final String PREFS_NAME = "DriveGramPrefs";
     private static final String KEY_STORAGE_MODE = "storage_mode";
+    private static final int REQ_POST_NOTIFICATIONS = 1001;
+    private static final Set<String> ALLOWED_MEDIA_ACTIONS = new HashSet<>(Arrays.asList(
+        "play", "pause", "toggle", "rewind", "forward", "next", "previous", "stop", "seek"
+    ));
+    private static WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
     private static boolean isNodeStarted = false;
     private static boolean isServerReady = false;
+
+    public static void dispatchMediaAction(String action, long seekMs) {
+        if (action == null || !ALLOWED_MEDIA_ACTIONS.contains(action)) return;
+        MainActivity activity = activeInstance.get();
+        if (activity == null || activity.isFinishing()) return;
+        final String js = "try{if(window.__drivegramMediaAction){window.__drivegramMediaAction('"
+            + action + "'," + seekMs + ");}}catch(e){}";
+        activity.runOnUiThread(() -> {
+            try {
+                if (activity.bridge != null && activity.bridge.getWebView() != null) {
+                    activity.bridge.getWebView().evaluateJavascript(js, null);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "dispatchMediaAction notice: " + t.getMessage());
+            }
+        });
+    }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -48,6 +79,19 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
 
         Log.d(TAG, "MainActivity onCreate started");
+        activeInstance = new WeakReference<>(this);
+
+        // Request notification permission on Android 13+ so media controls appear
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    new String[]{ Manifest.permission.POST_NOTIFICATIONS },
+                    REQ_POST_NOTIFICATIONS
+                );
+            }
+        }
 
         try {
             // Determine storage directory safely
@@ -143,6 +187,15 @@ public class MainActivity extends BridgeActivity {
         } catch (Throwable t) {
             Log.e(TAG, "Error in onCreate: " + t.getMessage(), t);
         }
+    }
+
+    @Override
+    public void onDestroy() {
+        MainActivity current = activeInstance.get();
+        if (current == this) {
+            activeInstance = new WeakReference<>(null);
+        }
+        super.onDestroy();
     }
 
     @Override
@@ -638,6 +691,52 @@ public class MainActivity extends BridgeActivity {
                 }
             });
             return true;
+        }
+
+        @JavascriptInterface
+        public void updateMediaState(
+            final String title,
+            final String subtitle,
+            final String artworkUrl,
+            final boolean isPlaying,
+            final double currentTimeSec,
+            final double durationSec,
+            final boolean hasNext,
+            final boolean hasPrev
+        ) {
+            try {
+                Intent intent = new Intent(activity, DriveGramService.class);
+                intent.setAction(DriveGramService.ACTION_UPDATE_MEDIA);
+                intent.putExtra(DriveGramService.EXTRA_TITLE, title != null ? title : "DriveGram");
+                intent.putExtra(DriveGramService.EXTRA_SUBTITLE, subtitle != null ? subtitle : "");
+                intent.putExtra(DriveGramService.EXTRA_ARTWORK_URL, artworkUrl != null ? artworkUrl : "");
+                intent.putExtra(DriveGramService.EXTRA_IS_PLAYING, isPlaying);
+                long posMs = (Double.isFinite(currentTimeSec) && currentTimeSec > 0) ? (long) (currentTimeSec * 1000.0) : 0L;
+                long durMs = (Double.isFinite(durationSec) && durationSec > 0) ? (long) (durationSec * 1000.0) : 0L;
+                intent.putExtra(DriveGramService.EXTRA_POSITION_MS, posMs);
+                intent.putExtra(DriveGramService.EXTRA_DURATION_MS, durMs);
+                intent.putExtra(DriveGramService.EXTRA_HAS_NEXT, hasNext);
+                intent.putExtra(DriveGramService.EXTRA_HAS_PREV, hasPrev);
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    activity.startForegroundService(intent);
+                } else {
+                    activity.startService(intent);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "updateMediaState bridge notice: " + t.getMessage());
+            }
+        }
+
+        @JavascriptInterface
+        public void clearMediaState() {
+            try {
+                Intent intent = new Intent(activity, DriveGramService.class);
+                intent.setAction(DriveGramService.ACTION_CLEAR_MEDIA);
+                activity.startService(intent);
+            } catch (Throwable t) {
+                Log.w(TAG, "clearMediaState bridge notice: " + t.getMessage());
+            }
         }
     }
 }

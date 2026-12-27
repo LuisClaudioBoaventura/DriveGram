@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { 
   Play, 
   Pause, 
@@ -19,6 +19,7 @@ import {
 import { Book, BookChapter, DriveItem } from '../types/index.js';
 import { MarqueeTitle } from './MarqueeTitle.js';
 import { resolveApiUrl } from '../utils/mobileBridge.js';
+import { bindMediaElementMetadata, unbindMediaElementMetadata } from '../utils/mediaSessionBridge.js';
 
 interface FloatingAudiobookPlayerProps {
   book: Book;
@@ -106,6 +107,30 @@ export const FloatingAudiobookPlayer: React.FC<FloatingAudiobookPlayerProps> = (
   const speedOptions = [1, 1.25, 1.5, 2];
 
   const streamFileId = activeAudioFile?.id || activeChapter?.fileId;
+
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    const chapterTitle = activeChapter?.title || book.title;
+    const subtitle = book.author ? `${book.title} • ${book.author}` : book.title;
+    bindMediaElementMetadata(el, {
+      title: chapterTitle,
+      subtitle,
+      artworkUrl: resolveApiUrl(book.coverImage || ''),
+      hasNext: hasNextChapter,
+      hasPrevious: hasPreviousChapter,
+      onNext: onNextChapter,
+      onPrevious: onPreviousChapter,
+      onStop: onClose,
+    });
+  }, [audioRef, activeChapter?.title, book.title, book.author, book.coverImage, hasNextChapter, hasPreviousChapter, onNextChapter, onPreviousChapter, onClose]);
+
+  useEffect(() => {
+    const el = audioRef.current;
+    return () => {
+      unbindMediaElementMetadata(el);
+    };
+  }, [audioRef]);
 
   return (
     <>

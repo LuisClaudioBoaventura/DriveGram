@@ -23,6 +23,7 @@ import {
 import { AudioShow, AudioTrack, DriveItem } from '../types/index.js';
 import { MarqueeTitle } from './MarqueeTitle.js';
 import { resolveApiUrl } from '../utils/mobileBridge.js';
+import { bindMediaElementMetadata, unbindMediaElementMetadata } from '../utils/mediaSessionBridge.js';
 
 interface FloatingPodcastPlayerProps {
   show: AudioShow;
@@ -243,6 +244,28 @@ export const FloatingPodcastPlayer: React.FC<FloatingPodcastPlayerProps> = ({
   const currentShowTitle = activeTrack?.showTitle || show.title;
   const currentArtist = activeTrack?.artist || show.artist || show.host;
   const currentTrackTitle = activeTrack?.title || 'Episódio em reprodução';
+
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    bindMediaElementMetadata(el, {
+      title: currentTrackTitle,
+      subtitle: currentArtist ? `${currentShowTitle} • ${currentArtist}` : currentShowTitle,
+      artworkUrl: resolveApiUrl(currentCover),
+      hasNext: hasNextTrack,
+      hasPrevious: hasPreviousTrack,
+      onNext: onNextTrack,
+      onPrevious: onPreviousTrack,
+      onStop: onClose,
+    });
+  }, [audioRef, currentTrackTitle, currentShowTitle, currentArtist, currentCover, hasNextTrack, hasPreviousTrack, onNextTrack, onPreviousTrack, onClose]);
+
+  useEffect(() => {
+    const el = audioRef.current;
+    return () => {
+      unbindMediaElementMetadata(el);
+    };
+  }, [audioRef]);
 
   return (
     <>
