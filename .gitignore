@@ -57,6 +57,8 @@ strix_runs/
 installers/
 *.apk
 *.aab
+*.jks
+*.keystore
 *.lnk
 *.msi
 *.exe

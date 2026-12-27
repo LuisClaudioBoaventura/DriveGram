@@ -49,15 +49,57 @@ jobs:
       - name: Ensure nodejs-mobile Patch is Applied
         run: node scripts/patch-nodejs-mobile.js
 
+      - name: Decode Android Release Keystore
+        env:
+          DRIVEGRAM_KEYSTORE_BASE64: ${{ secrets.DRIVEGRAM_KEYSTORE_BASE64 }}
+          DRIVEGRAM_KEYSTORE_PASSWORD: ${{ secrets.DRIVEGRAM_KEYSTORE_PASSWORD }}
+          DRIVEGRAM_KEY_ALIAS: ${{ secrets.DRIVEGRAM_KEY_ALIAS }}
+          DRIVEGRAM_KEY_PASSWORD: ${{ secrets.DRIVEGRAM_KEY_PASSWORD }}
+        run: |
+          if [ -z "$DRIVEGRAM_KEYSTORE_BASE64" ] || [ -z "$DRIVEGRAM_KEYSTORE_PASSWORD" ] || [ -z "$DRIVEGRAM_KEY_ALIAS" ] || [ -z "$DRIVEGRAM_KEY_PASSWORD" ]; then
+            echo "::error::Missing Android signing secrets (DRIVEGRAM_KEYSTORE_BASE64, DRIVEGRAM_KEYSTORE_PASSWORD, DRIVEGRAM_KEY_ALIAS, DRIVEGRAM_KEY_PASSWORD)."
+            exit 1
+          fi
+          printf '%s' "$DRIVEGRAM_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$RUNNER_TEMP/drivegram-release.jks"
+          if [ ! -s "$RUNNER_TEMP/drivegram-release.jks" ]; then
+            echo "::error::Decoded keystore file is empty."
+            exit 1
+          fi
+
       - name: Make Gradle Executable
         run: chmod +x android/gradlew
 
-      - name: Build Android Debug APK
+      - name: Build Signed Android Release APK
+        env:
+          DRIVEGRAM_KEYSTORE_PATH: ${{ runner.temp }}/drivegram-release.jks
+          DRIVEGRAM_KEYSTORE_PASSWORD: ${{ secrets.DRIVEGRAM_KEYSTORE_PASSWORD }}
+          DRIVEGRAM_KEY_ALIAS: ${{ secrets.DRIVEGRAM_KEY_ALIAS }}
+          DRIVEGRAM_KEY_PASSWORD: ${{ secrets.DRIVEGRAM_KEY_PASSWORD }}
         run: |
           cd android
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew assembleRelease --stacktrace
           cd ..
-          cp android/app/build/outputs/apk/debug/app-debug.apk DriveGram.apk
+          APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::Expected signed release APK not found at $APK_PATH"
+            ls -la android/app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+          cp "$APK_PATH" DriveGram.apk
+
+      - name: Verify APK Signature
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="$(find "$SDK_DIR/build-tools" -name apksigner | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found in $SDK_DIR/build-tools"
+            exit 1
+          fi
+          "$APKSIGNER" verify --print-certs DriveGram.apk
+
+      - name: Cleanup Release Keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/drivegram-release.jks"
 
       - name: Upload APK as Workflow Artifact
         uses: actions/upload-artifact@v7
