@@ -1,7 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { isTauriPlatform, resolveApiUrl } from './mobileBridge.js';
 
-export const CURRENT_APP_VERSION = '1.36.2';
+export const CURRENT_APP_VERSION = '1.37.0';
 export const GITHUB_REPO = 'LuisClaudioBoaventura/DriveGram';
 
 interface TauriDownloadEvent {
