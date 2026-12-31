@@ -1,15 +1,29 @@
 import type express from 'express';
 import type { EventEmitter } from 'events';
-import { fixUtf8Encoding, type db as dbInstance } from '../database.js';
+import type { db as dbInstance } from '../database.js';
 import type { telegramService as telegramServiceInstance } from '../telegram.js';
-import { parseYouTubeUrl, extractYouTubeVideoId, fetchVideoDurationFromWatchPage } from '../youtube-parser.js';
+import type { DriveItem, OMDbMovieDetail, OMDbSearchResultItem, PersonalVideo, SeriesEpisode, SeriesShow } from '../../src/types/index.js';
+import { parseYouTubeUrl, extractYouTubeVideoId, fetchVideoDurationFromWatchPage, type YouTubeVideoItem } from '../youtube-parser.js';
+import { getErrorMessage } from '../utils/errors.js';
+
+interface OMDbSearchApiResponse {
+  Response?: string;
+  Error?: string;
+  totalResults?: string;
+  Search?: OMDbSearchResultItem[];
+}
+
+interface OMDbMovieApiResponse extends OMDbMovieDetail {
+  posterBase64?: string;
+  telegramPosterMessageId?: number;
+}
 
 export interface MediaCatalogsRouteDeps {
   db: typeof dbInstance;
   telegramService: typeof telegramServiceInstance;
   telegramEvents: EventEmitter;
   downloadImageAsBase64: (imageUrl: string) => Promise<string | null>;
-  syncExistingMoviePostersToBase64: () => Promise<any>;
+  syncExistingMoviePostersToBase64: () => Promise<void>;
 }
 
 export function registerMediaCatalogsRoutes(
@@ -48,8 +62,8 @@ export function registerMediaCatalogsRoutes(
       }
       db.setSagaCover(sagaName, coverImage);
       res.json({ success: true, name: sagaName, coverImage });
-    } catch (err: any) {
-      res.status(500).json({ error: err.message || 'Erro ao salvar capa da saga' });
+    } catch (err: unknown) {
+      res.status(500).json({ error: getErrorMessage(err, 'Erro ao salvar capa da saga') });
     }
   });
 
@@ -76,8 +90,8 @@ export function registerMediaCatalogsRoutes(
       }
       const video = db.saveVideo(videoData);
       res.status(201).json(video);
-    } catch (err: any) {
-      res.status(500).json({ error: err.message || 'Erro ao criar vídeo' });
+    } catch (err: unknown) {
+      res.status(500).json({ error: getErrorMessage(err, 'Erro ao criar vídeo') });
     }
   });
 
@@ -136,9 +150,9 @@ export function registerMediaCatalogsRoutes(
       });
 
       res.status(201).json(newVideo);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error creating video from folder:', e);
-      res.status(500).json({ error: e.message || 'Erro ao criar vídeo da pasta' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao criar vídeo da pasta') });
     }
   });
 
@@ -147,9 +161,9 @@ export function registerMediaCatalogsRoutes(
       const result = db.syncVideosFromRootFolder();
       setTimeout(syncExistingMoviePostersToBase64, 1000);
       res.json(result);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error syncing videos from root folder:', e);
-      res.status(500).json({ error: e.message || 'Erro ao sincronizar filmes e vídeos do Drive' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao sincronizar filmes e vídeos do Drive') });
     }
   });
 
@@ -157,8 +171,8 @@ export function registerMediaCatalogsRoutes(
     try {
       await syncExistingMoviePostersToBase64();
       res.json({ success: true, videos: db.getVideos() });
-    } catch (e: any) {
-      res.status(500).json({ error: e.message || 'Erro ao sincronizar cartazes em base64' });
+    } catch (e: unknown) {
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao sincronizar cartazes em base64') });
     }
   });
 
@@ -178,8 +192,8 @@ export function registerMediaCatalogsRoutes(
       }
       const updated = db.saveVideo(videoData);
       res.json(updated);
-    } catch (err: any) {
-      res.status(500).json({ error: err.message || 'Erro ao atualizar vídeo' });
+    } catch (err: unknown) {
+      res.status(500).json({ error: getErrorMessage(err, 'Erro ao atualizar vídeo') });
     }
   });
 
@@ -212,15 +226,16 @@ export function registerMediaCatalogsRoutes(
       omdbUrl.searchParams.set('apikey', apiKey);
 
       const response = await fetch(omdbUrl.toString());
-      const data: any = await response.json();
+      const data = (await response.json()) as OMDbSearchApiResponse;
 
       if (data.Response === 'False') {
         return res.json({ results: [], totalResults: 0, error: data.Error || 'Nenhum filme encontrado' });
       }
 
       if (data.Search && Array.isArray(data.Search)) {
+        const searchItems = data.Search;
         const convertedSearch = await Promise.allSettled(
-          data.Search.map(async (item: any) => {
+          searchItems.map(async (item) => {
             if (item.Poster && item.Poster !== 'N/A' && (item.Poster.startsWith('http://') || item.Poster.startsWith('https://'))) {
               const b64 = await downloadImageAsBase64(item.Poster);
               if (b64) item.Poster = b64;
@@ -228,16 +243,16 @@ export function registerMediaCatalogsRoutes(
             return item;
           })
         );
-        data.Search = convertedSearch.map((r, i) => (r.status === 'fulfilled' ? r.value : data.Search[i]));
+        data.Search = convertedSearch.map((r, i) => (r.status === 'fulfilled' ? r.value : searchItems[i]));
       }
 
       res.json({
         results: data.Search || [],
         totalResults: parseInt(data.totalResults || '0', 10)
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error fetching from OMDb search:', error);
-      res.status(500).json({ error: error.message || 'Erro ao consultar API OMDb' });
+      res.status(500).json({ error: getErrorMessage(error, 'Erro ao consultar API OMDb') });
     }
   });
 
@@ -269,7 +284,7 @@ export function registerMediaCatalogsRoutes(
       omdbUrl.searchParams.set('apikey', apiKey);
 
       const response = await fetch(omdbUrl.toString());
-      const data: any = await response.json();
+      const data = (await response.json()) as OMDbMovieApiResponse;
 
       if (data.Response === 'False') {
         return res.status(404).json({ error: data.Error || 'Filme não encontrado no OMDb' });
@@ -295,15 +310,15 @@ export function registerMediaCatalogsRoutes(
               data.telegramPosterMessageId = coverResult.messageId;
             }
           }).catch(() => {});
-        } catch (covErr: any) {
-          console.warn('[OMDb Poster Base64] Error converting poster:', covErr.message);
+        } catch (covErr: unknown) {
+          console.warn('[OMDb Poster Base64] Error converting poster:', getErrorMessage(covErr));
         }
       }
 
       res.json(data);
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error fetching movie from OMDb:', error);
-      res.status(500).json({ error: error.message || 'Erro ao obter dados do filme no OMDb' });
+      res.status(500).json({ error: getErrorMessage(error, 'Erro ao obter dados do filme no OMDb') });
     }
   });
 
@@ -351,9 +366,9 @@ export function registerMediaCatalogsRoutes(
       const { subFolderName, parentFolderId } = req.body || {};
       const folder = db.getOrCreatePersonalVideosFolder(subFolderName, parentFolderId);
       res.json(folder);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error ensuring personal videos folder:', e);
-      res.status(500).json({ error: e.message || 'Erro ao preparar pasta de Vídeos e Mídias Pessoais' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao preparar pasta de Vídeos e Mídias Pessoais') });
     }
   });
 
@@ -398,9 +413,9 @@ export function registerMediaCatalogsRoutes(
       });
 
       res.status(201).json(newItem);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error creating personal media from file:', e);
-      res.status(500).json({ error: e.message || 'Erro ao catalogar mídia pessoal' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao catalogar mídia pessoal') });
     }
   });
 
@@ -415,13 +430,13 @@ export function registerMediaCatalogsRoutes(
       const files = db.getFiles(folderId);
       const videoExts = new Set(['mp4', 'mkv', 'webm', 'mov', 'avi', 'm4v', 'ts', 'flv', 'wmv']);
       const imageExts = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif', 'heic', 'heif']);
-      const isVideoFile = (f: any) => f.type === 'video' || videoExts.has((f.extension || '').toLowerCase());
-      const isImageFile = (f: any) => f.type === 'image' || imageExts.has((f.extension || '').toLowerCase());
+      const isVideoFile = (f: DriveItem) => f.type === 'video' || videoExts.has((f.extension || '').toLowerCase());
+      const isImageFile = (f: DriveItem) => f.type === 'image' || imageExts.has((f.extension || '').toLowerCase());
 
       const mediaFiles = files.filter(f => isVideoFile(f) || isImageFile(f));
 
       if (!fileId && importAll !== false && mediaFiles.length > 1) {
-        const createdOrExisting: any[] = [];
+        const createdOrExisting: PersonalVideo[] = [];
         for (const f of mediaFiles) {
           const existing = db.getPersonalVideos().find(v => v.fileId === f.id);
           if (existing) {
@@ -474,9 +489,9 @@ export function registerMediaCatalogsRoutes(
       });
 
       res.status(201).json(newVideo);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error creating personal video from folder:', e);
-      res.status(500).json({ error: e.message || 'Erro ao criar mídia pessoal da pasta' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao criar mídia pessoal da pasta') });
     }
   });
 
@@ -484,9 +499,9 @@ export function registerMediaCatalogsRoutes(
     try {
       const result = db.syncPersonalVideosFromRootFolder();
       res.json(result);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error syncing personal videos from root folder:', e);
-      res.status(500).json({ error: e.message || 'Erro ao sincronizar vídeos pessoais do Drive' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao sincronizar vídeos pessoais do Drive') });
     }
   });
 
@@ -556,8 +571,8 @@ export function registerMediaCatalogsRoutes(
       const { subFolderName, parentFolderId } = req.body || {};
       const folder = db.getOrCreateRecipeFolder(subFolderName, parentFolderId);
       res.json(folder);
-    } catch (e: any) {
-      res.status(500).json({ error: e.message || 'Erro ao criar pasta dedicada de receitas' });
+    } catch (e: unknown) {
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao criar pasta dedicada de receitas') });
     }
   });
 
@@ -619,9 +634,9 @@ export function registerMediaCatalogsRoutes(
       });
 
       res.status(201).json(newRecipe);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error creating recipe:', e);
-      res.status(500).json({ error: e.message || 'Erro ao criar receita' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao criar receita') });
     }
   });
 
@@ -629,9 +644,9 @@ export function registerMediaCatalogsRoutes(
     try {
       const result = db.syncRecipesFromRootFolder();
       res.json(result);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error syncing recipes from root folder:', e);
-      res.status(500).json({ error: e.message || 'Erro ao sincronizar receitas do Drive' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao sincronizar receitas do Drive') });
     }
   });
 
@@ -712,9 +727,9 @@ export function registerMediaCatalogsRoutes(
       });
 
       res.status(201).json(newSeries);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error creating series from folder:', e);
-      res.status(500).json({ error: e.message || 'Erro ao criar série da pasta' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao criar série da pasta') });
     }
   });
 
@@ -722,9 +737,9 @@ export function registerMediaCatalogsRoutes(
     try {
       const result = db.syncSeriesFromRootFolder();
       res.json(result);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error syncing series from root folder:', e);
-      res.status(500).json({ error: e.message || 'Erro ao sincronizar séries e animes do Drive' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao sincronizar séries e animes do Drive') });
     }
   });
 
@@ -762,10 +777,10 @@ export function registerMediaCatalogsRoutes(
   });
 
   // ---------------- ATUALIZAÇÃO AUTOMÁTICA & SINCRONIZAÇÃO DE SÉRIES (YOUTUBE) ----------------
-  async function refreshSingleSeriesInternal(series: any): Promise<{ series: any; newEpisodesCount: number }> {
+  async function refreshSingleSeriesInternal(series: SeriesShow): Promise<{ series: SeriesShow; newEpisodesCount: number }> {
     if (!series || !series.youtubeUrl) return { series, newEpisodesCount: 0 };
 
-    let fetchedVideos: any[] = [];
+    let fetchedVideos: YouTubeVideoItem[] = [];
     try {
       const parsed = await parseYouTubeUrl(series.youtubeUrl);
       if (parsed && Array.isArray(parsed.videos) && parsed.videos.length > 0) {
@@ -777,8 +792,8 @@ export function registerMediaCatalogsRoutes(
           series.description = parsed.description;
         }
       }
-    } catch (err: any) {
-      console.warn(`[AutoSync] YouTube fetch failed for series "${series.title}":`, err?.message || err);
+    } catch (err: unknown) {
+      console.warn(`[AutoSync] YouTube fetch failed for series "${series.title}":`, getErrorMessage(err));
     }
 
     if (fetchedVideos.length === 0) {
@@ -786,7 +801,7 @@ export function registerMediaCatalogsRoutes(
     }
 
     const seasons = series.seasons || [];
-    let season1 = seasons.find((s: any) => s.seasonNumber === 1) || seasons[0];
+    let season1 = seasons.find((s) => s.seasonNumber === 1) || seasons[0];
     if (!season1) {
       season1 = {
         id: `season-${Date.now()}-1`,
@@ -797,10 +812,10 @@ export function registerMediaCatalogsRoutes(
       seasons.push(season1);
     }
 
-    const allEpisodes = seasons.flatMap((s: any) => s.episodes || []);
+    const allEpisodes = seasons.flatMap((s) => s.episodes || []);
     const existingKeys = new Set<string>();
-    const existingEpisodeByKey = new Map<string, any>();
-    allEpisodes.forEach((e: any) => {
+    const existingEpisodeByKey = new Map<string, SeriesEpisode>();
+    allEpisodes.forEach((e) => {
       const epVid = (e.videoId || extractYouTubeVideoId(e.videoUrl || e.embedUrl || '') || '').toLowerCase().trim();
       if (epVid) {
         existingKeys.add(epVid);
@@ -829,9 +844,9 @@ export function registerMediaCatalogsRoutes(
 
     let newEpisodesCount = 0;
     let repairedCount = 0;
-    const newEpisodesToAdd: any[] = [];
+    const newEpisodesToAdd: SeriesEpisode[] = [];
 
-    const isPlaceholderEpisodeDuration = (ep: any): boolean =>
+    const isPlaceholderEpisodeDuration = (ep: SeriesEpisode): boolean =>
       !ep.duration ||
       !ep.durationSeconds ||
       (ep.duration === '10:00' && ep.durationSeconds === 600) ||
@@ -898,7 +913,7 @@ export function registerMediaCatalogsRoutes(
 
     // Enrich any remaining existing episodes with placeholder durations that weren't in the feed
     const remainingPlaceholders = allEpisodes
-      .filter((ep: any) => isPlaceholderEpisodeDuration(ep) && (ep.videoId || extractYouTubeVideoId(ep.videoUrl || ep.embedUrl || '')))
+      .filter((ep) => isPlaceholderEpisodeDuration(ep) && (ep.videoId || extractYouTubeVideoId(ep.videoUrl || ep.embedUrl || '')))
       .slice(0, 40);
 
     if (remainingPlaceholders.length > 0) {
@@ -906,7 +921,7 @@ export function registerMediaCatalogsRoutes(
       for (let i = 0; i < remainingPlaceholders.length; i += batchSize) {
         const batch = remainingPlaceholders.slice(i, i + batchSize);
         await Promise.all(
-          batch.map(async (ep: any) => {
+          batch.map(async (ep) => {
             const vid = ep.videoId || extractYouTubeVideoId(ep.videoUrl || ep.embedUrl || '');
             if (!vid) return;
             const info = await fetchVideoDurationFromWatchPage(vid);
@@ -941,9 +956,9 @@ export function registerMediaCatalogsRoutes(
 
   app.post('/api/series/refresh-all', async (_req, res) => {
     try {
-      const allSeries = db.getSeries().filter((s: any) => s.youtubeUrl);
+      const allSeries = db.getSeries().filter((s) => s.youtubeUrl);
       let totalNewEpisodes = 0;
-      const updatedSeriesList: any[] = [];
+      const updatedSeriesList: SeriesShow[] = [];
 
       for (const s of allSeries) {
         try {
@@ -963,9 +978,9 @@ export function registerMediaCatalogsRoutes(
         updatedSeries: db.getSeries(),
         lastSyncedAt: new Date().toISOString()
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error refreshing all series:', error);
-      res.status(500).json({ error: error.message || 'Erro ao sincronizar séries' });
+      res.status(500).json({ error: getErrorMessage(error, 'Erro ao sincronizar séries') });
     }
   });
 
@@ -982,9 +997,9 @@ export function registerMediaCatalogsRoutes(
         newEpisodesCount: result.newEpisodesCount,
         lastSyncedAt: new Date().toISOString()
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error refreshing single series:', error);
-      res.status(500).json({ error: error.message || 'Erro ao sincronizar série' });
+      res.status(500).json({ error: getErrorMessage(error, 'Erro ao sincronizar série') });
     }
   });
 
@@ -999,16 +1014,16 @@ export function registerMediaCatalogsRoutes(
         series: result.series,
         deletedEpisode: result.deletedEpisode
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error deleting episode from series:', error);
-      res.status(500).json({ error: error.message || 'Erro ao excluir vídeo da série' });
+      res.status(500).json({ error: getErrorMessage(error, 'Erro ao excluir vídeo da série') });
     }
   });
 
   // Periodic background auto-sync for YouTube series playlists (runs every 1 hour)
   setInterval(async () => {
     try {
-      const allSeries = db.getSeries().filter((s: any) => s.youtubeUrl && s.autoSyncDaily !== false);
+      const allSeries = db.getSeries().filter((s) => s.youtubeUrl && s.autoSyncDaily !== false);
       const now = Date.now();
       for (const s of allSeries) {
         const lastSync = s.lastSyncedAt ? new Date(s.lastSyncedAt).getTime() : 0;
@@ -1026,13 +1041,13 @@ export function registerMediaCatalogsRoutes(
   // Startup auto-sync check after 6 seconds
   setTimeout(async () => {
     try {
-      const allSeries = db.getSeries().filter((s: any) => s.youtubeUrl && s.autoSyncDaily !== false);
+      const allSeries = db.getSeries().filter((s) => s.youtubeUrl && s.autoSyncDaily !== false);
       const now = Date.now();
       for (const s of allSeries) {
         const lastSync = s.lastSyncedAt ? new Date(s.lastSyncedAt).getTime() : 0;
         const hoursSinceSync = (now - lastSync) / (1000 * 60 * 60);
-        const episodes = (s.seasons || []).flatMap((sn: any) => sn.episodes || []);
-        const placeholderCount = episodes.filter((ep: any) => !ep.duration || !ep.durationSeconds || (ep.duration === '10:00' && ep.durationSeconds === 600)).length;
+        const episodes = (s.seasons || []).flatMap((sn) => sn.episodes || []);
+        const placeholderCount = episodes.filter((ep) => !ep.duration || !ep.durationSeconds || (ep.duration === '10:00' && ep.durationSeconds === 600)).length;
         const needsDurationVerification = !s.durationsVerifiedAt && episodes.length > 0 && placeholderCount > 0;
         const hasManyPlaceholders = episodes.length > 0 && (placeholderCount === episodes.length || placeholderCount >= 3);
         if (hoursSinceSync >= 24 || !s.lastSyncedAt || needsDurationVerification || hasManyPlaceholders) {

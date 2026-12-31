@@ -3,13 +3,55 @@ import path from 'path';
 import type express from 'express';
 import type { db as dbInstance } from '../database.js';
 import type { telegramService as telegramServiceInstance } from '../telegram.js';
+import type { ServerUploadProgress } from '../index.js';
+import type { AudioShow, AudioTrack } from '../../src/types/index.js';
 import { persistBufferToHash, HASH_COVER_URL_PREFIX } from '../coversStore.js';
 import { safeFetch } from '../utils/security.js';
+import { getErrorMessage } from '../utils/errors.js';
+
+interface ITunesSearchItem {
+  collectionId?: number;
+  trackId?: number;
+  collectionName?: string;
+  trackName?: string;
+  artistName?: string;
+  artworkUrl600?: string;
+  artworkUrl100?: string;
+  artworkUrl60?: string;
+  primaryGenreName?: string;
+  feedUrl?: string;
+  trackCount?: number;
+  releaseDate?: string;
+  country?: string;
+}
+
+interface ITunesSearchResponse {
+  results?: ITunesSearchItem[];
+}
+
+interface ITunesEpisodeItem {
+  trackId?: number;
+  trackName?: string;
+  trackNumber?: number;
+  trackTimeMillis?: number;
+  episodeUrl?: string;
+  previewUrl?: string;
+  releaseDate?: string;
+  description?: string;
+  shortDescription?: string;
+  artworkUrl600?: string;
+  artworkUrl160?: string;
+  artworkUrl60?: string;
+}
+
+interface ITunesLookupResponse {
+  results?: ITunesEpisodeItem[];
+}
 
 export interface PodcastsRouteDeps {
   db: typeof dbInstance;
   telegramService: typeof telegramServiceInstance;
-  activeUploadsMap: Map<string, any>;
+  activeUploadsMap: Map<string, ServerUploadProgress>;
   uploadsDir: string;
 }
 
@@ -84,23 +126,25 @@ export function registerPodcastsRoutes(
       }
       imageBase64Cache.set(trimmed, resultRef);
       return resultRef;
-    } catch (err: any) {
+    } catch {
       return trimmed;
     } finally {
       clearTimeout(timer);
     }
   }
 
-  async function convertEpisodeCoversToBase64(episodes: any[], defaultCoverUrl?: string): Promise<any[]> {
+  async function convertEpisodeCoversToBase64(episodes: AudioTrack[], defaultCoverUrl?: string): Promise<AudioTrack[]> {
     if (!episodes || !Array.isArray(episodes)) return [];
     // Converte a capa principal do podcast (que será herdada por todos os episódios que não possuem capa própria)
-    const defaultBase64 = defaultCoverUrl ? await convertImageUrlToBase64(defaultCoverUrl) : undefined;
+    if (defaultCoverUrl) {
+      await convertImageUrlToBase64(defaultCoverUrl);
+    }
     
     // Limita a conversão para no máximo 30 episódios mais recentes se possuírem capa individual diferente
     const maxIndividualCovers = 30;
     let individualConvertedCount = 0;
 
-    const result: any[] = [];
+    const result: AudioTrack[] = [];
     for (let i = 0; i < episodes.length; i++) {
       const ep = episodes[i];
       // Se o episódio tiver uma capa individual específica DIFERENTE da capa do show
@@ -154,9 +198,9 @@ export function registerPodcastsRoutes(
       });
 
       res.status(201).json(newShow);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error creating audio show from folder:', e);
-      res.status(500).json({ error: e.message || 'Erro ao criar álbum/podcast da pasta' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao criar álbum/podcast da pasta') });
     }
   });
 
@@ -164,9 +208,9 @@ export function registerPodcastsRoutes(
     try {
       const result = db.syncAudioShowsFromRootFolder();
       res.json(result);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error syncing audio shows from root folder:', e);
-      res.status(500).json({ error: e.message || 'Erro ao sincronizar músicas e álbuns do Drive' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao sincronizar músicas e álbuns do Drive') });
     }
   });
 
@@ -200,9 +244,9 @@ export function registerPodcastsRoutes(
       searchUrl.searchParams.set('limit', '30');
 
       const response = await fetch(searchUrl.toString());
-      const data: any = await response.json();
+      const data = (await response.json()) as ITunesSearchResponse;
 
-      const results = (data.results || []).map((item: any) => ({
+      const results = (data.results || []).map((item) => ({
         id: String(item.collectionId || item.trackId),
         title: item.collectionName || item.trackName,
         artist: item.artistName,
@@ -217,9 +261,9 @@ export function registerPodcastsRoutes(
       }));
 
       res.json({ results });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error searching podcasts from iTunes:', error);
-      res.status(500).json({ error: error.message || 'Erro ao buscar podcasts' });
+      res.status(500).json({ error: getErrorMessage(error, 'Erro ao buscar podcasts') });
     }
   });
 
@@ -236,11 +280,11 @@ export function registerPodcastsRoutes(
       lookupUrl.searchParams.set('limit', '50');
 
       const response = await fetch(lookupUrl.toString());
-      const data: any = await response.json();
+      const data = (await response.json()) as ITunesLookupResponse;
 
       if (data.results && data.results.length > 1) {
         const totalEps = data.results.length - 1;
-        const episodes = data.results.slice(1).map((ep: any, index: number) => {
+        const episodes = data.results.slice(1).map((ep, index) => {
           const durationSeconds = ep.trackTimeMillis ? Math.round(ep.trackTimeMillis / 1000) : 0;
           const mins = Math.floor(durationSeconds / 60);
           const secs = durationSeconds % 60;
@@ -265,9 +309,9 @@ export function registerPodcastsRoutes(
       }
 
       res.json({ episodes: [] });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error fetching podcast episodes:', error);
-      res.status(500).json({ error: error.message || 'Erro ao buscar episódios do podcast' });
+      res.status(500).json({ error: getErrorMessage(error, 'Erro ao buscar episódios do podcast') });
     }
   });
 
@@ -325,7 +369,7 @@ export function registerPodcastsRoutes(
     const category = getAttr(channelXml, 'itunes:category', 'text') || 'Podcasts';
 
     const itemMatches = [...channelXml.matchAll(/<item[^>]*>([\s\S]*?)<\/item>/gi)];
-    const episodes: any[] = [];
+    const episodes: AudioTrack[] = [];
 
     itemMatches.forEach((match, index) => {
       const itemXml = match[1];
@@ -393,7 +437,7 @@ export function registerPodcastsRoutes(
     };
   }
 
-  const handleParseRssRequest = async (url: string, res: any) => {
+  const handleParseRssRequest = async (url: string, res: express.Response) => {
     if (!url || !url.trim()) {
       return res.status(400).json({ error: 'URL do Feed RSS é obrigatória' });
     }
@@ -434,9 +478,9 @@ export function registerPodcastsRoutes(
     try {
       const url = req.query.url as string;
       await handleParseRssRequest(url, res);
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error parsing podcast RSS feed (GET):', error);
-      res.status(500).json({ error: error.message || 'Erro ao processar Feed RSS do podcast' });
+      res.status(500).json({ error: getErrorMessage(error, 'Erro ao processar Feed RSS do podcast') });
     }
   });
 
@@ -444,9 +488,9 @@ export function registerPodcastsRoutes(
     try {
       const url = (req.body?.url || req.query?.url) as string;
       await handleParseRssRequest(url, res);
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error parsing podcast RSS feed (POST):', error);
-      res.status(500).json({ error: error.message || 'Erro ao processar Feed RSS do podcast' });
+      res.status(500).json({ error: getErrorMessage(error, 'Erro ao processar Feed RSS do podcast') });
     }
   });
 
@@ -471,7 +515,7 @@ export function registerPodcastsRoutes(
         return res.status(400).json({ error: 'Título do podcast é obrigatório' });
       }
 
-      let episodes: any[] = Array.isArray(initialEpisodes) ? initialEpisodes : [];
+      let episodes: AudioTrack[] = Array.isArray(initialEpisodes) ? (initialEpisodes as AudioTrack[]) : [];
 
       // Strictly parse only from feedUrl if available
       if (episodes.length === 0 && feedUrl) {
@@ -497,7 +541,14 @@ export function registerPodcastsRoutes(
 
       let finalFolderId = folderId;
       if (!finalFolderId) {
-        const podcastFolder = db.getOrCreatePodcastFolder({ title: title.trim(), showType: 'podcast' } as any);
+        const podcastFolder = db.getOrCreatePodcastFolder({
+          id: '',
+          title: title.trim(),
+          showType: 'podcast',
+          tracks: [],
+          createdAt: '',
+          updatedAt: ''
+        });
         finalFolderId = podcastFolder.id;
       }
 
@@ -522,17 +573,17 @@ export function registerPodcastsRoutes(
       });
 
       res.status(201).json(newShow);
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error importing podcast:', error);
-      res.status(500).json({ error: error.message || 'Erro ao importar podcast' });
+      res.status(500).json({ error: getErrorMessage(error, 'Erro ao importar podcast') });
     }
   });
 
   // ---------------- ATUALIZAÇÃO AUTOMÁTICA DE PODCASTS (ESTRITAMENTE DENTRO DO RSS) ----------------
-  async function refreshSinglePodcastInternal(show: any): Promise<{ show: any; newEpisodesCount: number }> {
+  async function refreshSinglePodcastInternal(show: AudioShow): Promise<{ show: AudioShow; newEpisodesCount: number }> {
     if (show.showType !== 'podcast') return { show, newEpisodesCount: 0 };
 
-    let fetchedEpisodes: any[] = [];
+    let fetchedEpisodes: AudioTrack[] = [];
     const feedUrlToUse = show.feedUrl;
 
     // STRICT RULE: Only fetch episodes from the podcast's own RSS feedUrl
@@ -570,11 +621,11 @@ export function registerPodcastsRoutes(
     // Merge new episodes with existing tracks without losing saved metadata/completion/telegram backups
     const existingTracks = show.tracks || [];
     const existingTrackKeys = new Set(
-      existingTracks.map((t: any) => (t.audioUrl || t.title.toLowerCase().trim()))
+      existingTracks.map((t) => (t.audioUrl || t.title.toLowerCase().trim()))
     );
 
     let newEpisodesCount = 0;
-    const newTracksToAdd: any[] = [];
+    const newTracksToAdd: AudioTrack[] = [];
 
     for (const ep of fetchedEpisodes) {
       const key = (ep.audioUrl || ep.title.toLowerCase().trim());
@@ -596,7 +647,7 @@ export function registerPodcastsRoutes(
         newEpisodesCount++;
       } else {
         // Update releaseDate or duration if it was missing in existing track
-        const existing = existingTracks.find((t: any) => (t.audioUrl && t.audioUrl === ep.audioUrl) || t.title.toLowerCase().trim() === ep.title.toLowerCase().trim());
+        const existing = existingTracks.find((t) => (t.audioUrl && t.audioUrl === ep.audioUrl) || t.title.toLowerCase().trim() === ep.title.toLowerCase().trim());
         if (existing) {
           if (!existing.releaseDate && ep.releaseDate) existing.releaseDate = ep.releaseDate;
           if (!existing.duration && ep.duration) existing.duration = ep.duration;
@@ -617,7 +668,7 @@ export function registerPodcastsRoutes(
     }
 
     // Combine and strictly deduplicate tracks
-    const finalTracks: any[] = [];
+    const finalTracks: AudioTrack[] = [];
     const finalSeenKeys = new Set<string>();
 
     for (const t of [...newTracksToAdd, ...existingTracks]) {
@@ -631,7 +682,7 @@ export function registerPodcastsRoutes(
       }
     }
 
-    show.tracks = finalTracks.map((t: any, idx: number) => ({
+    show.tracks = finalTracks.map((t, idx) => ({
       ...t,
       order: finalTracks.length - idx,
       trackNumber: finalTracks.length - idx
@@ -645,9 +696,9 @@ export function registerPodcastsRoutes(
 
   app.post(['/api/podcasts/refresh-all', '/api/audio-shows/refresh-all'], async (_req, res) => {
     try {
-      const shows = db.getAudioShows().filter((s: any) => s.showType === 'podcast');
+      const shows = db.getAudioShows().filter((s) => s.showType === 'podcast');
       let totalNewEpisodes = 0;
-      const updatedShows: any[] = [];
+      const updatedShows: AudioShow[] = [];
 
       for (const show of shows) {
         try {
@@ -667,9 +718,9 @@ export function registerPodcastsRoutes(
         updatedShows: db.getAudioShows(),
         lastSyncedAt: new Date().toISOString()
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error refreshing podcasts:', error);
-      res.status(500).json({ error: error.message || 'Erro ao sincronizar podcasts' });
+      res.status(500).json({ error: getErrorMessage(error, 'Erro ao sincronizar podcasts') });
     }
   });
 
@@ -678,7 +729,7 @@ export function registerPodcastsRoutes(
       let show = db.getAudioShowById(req.params.id);
       if (!show) {
         const allShows = db.getAudioShows();
-        show = allShows.find((s: any) => s.id === req.params.id || s.title?.toLowerCase().trim() === req.params.id.toLowerCase().trim() || s.podcastId === req.params.id);
+        show = allShows.find((s) => s.id === req.params.id || s.title?.toLowerCase().trim() === req.params.id.toLowerCase().trim() || s.podcastId === req.params.id);
       }
       if (!show) {
         return res.status(404).json({ error: 'Podcast não encontrado' });
@@ -690,18 +741,18 @@ export function registerPodcastsRoutes(
         newEpisodesCount: result.newEpisodesCount,
         lastSyncedAt: new Date().toISOString()
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error refreshing single podcast:', error);
-      res.status(500).json({ error: error.message || 'Erro ao sincronizar podcast' });
+      res.status(500).json({ error: getErrorMessage(error, 'Erro ao sincronizar podcast') });
     }
   });
 
   // Run auto-repair on startup after 2 seconds to restore any missing podcast episodes
   setTimeout(async () => {
     try {
-      const shows = db.getAudioShows().filter((s: any) => s.showType === 'podcast');
+      const shows = db.getAudioShows().filter((s) => s.showType === 'podcast');
       for (const show of shows) {
-        if (!show.tracks || show.tracks.length <= 1 || !show.tracks.some((t: any) => t.audioUrl)) {
+        if (!show.tracks || show.tracks.length <= 1 || !show.tracks.some((t) => t.audioUrl)) {
           console.log(`[AutoRepair] Restoring full episode list for podcast "${show.title}"...`);
           await refreshSinglePodcastInternal(show).catch(() => {});
         }
@@ -714,7 +765,7 @@ export function registerPodcastsRoutes(
   // Periodic Automatic Background Refresh (Runs every 2 hours)
   setInterval(async () => {
     try {
-      const shows = db.getAudioShows().filter((s: any) => s.showType === 'podcast');
+      const shows = db.getAudioShows().filter((s) => s.showType === 'podcast');
       if (shows.length > 0) {
         console.log(`[AutoSync] Background checking ${shows.length} podcasts for new episodes...`);
         for (const show of shows) {
@@ -802,7 +853,7 @@ export function registerPodcastsRoutes(
     }
 
     await new Promise<void>((resolve, reject) => {
-      fileStream.end((err?: any) => {
+      fileStream.end((err?: Error | null) => {
         if (err) reject(err);
         else resolve();
       });
@@ -812,19 +863,18 @@ export function registerPodcastsRoutes(
   }
 
   // ---------------- BACKUP DE EPISÓDIOS NO TELEGRAM ----------------
-  // ---------------- BACKUP DE EPISÓDIOS NO TELEGRAM ----------------
   const handlePodcastBackup = async (req: express.Request, res: express.Response) => {
     const uploadId = req.body.uploadId || `backup-${req.body.trackId || Date.now()}-${Date.now()}`;
     try {
       const { showId, trackId, audioUrl, title, artist, showTitle, coverImage, folderId } = req.body;
 
-      let show: any = null;
+      let show: AudioShow | undefined = undefined;
       const allShows = db.getAudioShows();
 
       if (showId && showId !== 'recent-episodes-playlist') {
         show = db.getAudioShowById(showId);
         if (!show) {
-          show = allShows.find((s: any) => 
+          show = allShows.find((s) => 
             s.id === showId || 
             (s.title && showId && s.title.toLowerCase().trim() === showId.toLowerCase().trim()) || 
             s.podcastId === showId
@@ -834,10 +884,10 @@ export function registerPodcastsRoutes(
 
       // Try finding by trackId, audioUrl, showTitle or artist across all shows
       if (!show) {
-        show = allShows.find((s: any) => 
+        show = allShows.find((s) => 
           (showTitle && s.title && s.title.toLowerCase().trim() === showTitle.toLowerCase().trim()) ||
           (artist && s.artist && s.artist.toLowerCase().trim() === artist.toLowerCase().trim()) ||
-          s.tracks?.some((t: any) => (trackId && t.id === trackId) || (audioUrl && t.audioUrl === audioUrl))
+          s.tracks?.some((t) => (trackId && t.id === trackId) || (audioUrl && t.audioUrl === audioUrl))
         );
       }
 
@@ -857,7 +907,7 @@ export function registerPodcastsRoutes(
         });
       }
 
-      let trackIndex = (show.tracks || []).findIndex((t: any) => 
+      let trackIndex = (show.tracks || []).findIndex((t) => 
         (trackId && t.id === trackId) || 
         (t.audioUrl && audioUrl && t.audioUrl === audioUrl) ||
         (t.title && title && t.title.toLowerCase().trim() === title.toLowerCase().trim())
@@ -958,7 +1008,7 @@ export function registerPodcastsRoutes(
       });
 
       const latestShow = db.getAudioShowById(show.id) || show;
-      const currentTrackIdx = (latestShow.tracks || []).findIndex((t: any) => 
+      const currentTrackIdx = (latestShow.tracks || []).findIndex((t) => 
         (track.id && t.id === track.id) || 
         (t.audioUrl && track.audioUrl && t.audioUrl === track.audioUrl) ||
         (t.title && track.title && t.title.toLowerCase().trim() === track.title.toLowerCase().trim())
@@ -997,7 +1047,8 @@ export function registerPodcastsRoutes(
         updatedShow,
         updatedTrack: show.tracks[trackIndex]
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
+      const message = getErrorMessage(error, 'Erro ao realizar backup do episódio no Telegram');
       activeUploadsMap.set(uploadId, {
         uploadId,
         fileName: 'Episódio de Podcast',
@@ -1006,17 +1057,16 @@ export function registerPodcastsRoutes(
         progress: 0,
         speed: 'Erro',
         stage: 'error',
-        stageLabel: error.message || 'Erro ao realizar backup do episódio',
+        stageLabel: message,
         updatedAt: Date.now()
       });
       setTimeout(() => activeUploadsMap.delete(uploadId), 8000);
       console.error('Error backing up podcast episode to Telegram:', error);
-      res.status(500).json({ error: error.message || 'Erro ao realizar backup do episódio no Telegram' });
+      res.status(500).json({ error: message });
     }
   };
 
   const handlePodcastBackupAll = async (req: express.Request, res: express.Response) => {
-    const masterUploadId = req.body.uploadId || `backup-all-${req.body.showId || Date.now()}`;
     try {
       const { showId } = req.body;
       if (!showId) {
@@ -1026,13 +1076,13 @@ export function registerPodcastsRoutes(
       let show = db.getAudioShowById(showId);
       if (!show) {
         const allShows = db.getAudioShows();
-        show = allShows.find((s: any) => s.id === showId || s.title?.toLowerCase().trim() === showId.toLowerCase().trim() || s.podcastId === showId);
+        show = allShows.find((s) => s.id === showId || s.title?.toLowerCase().trim() === showId.toLowerCase().trim() || s.podcastId === showId);
       }
       if (!show) {
         return res.status(404).json({ error: 'Álbum/Podcast não encontrado' });
       }
 
-      const tracksToBackup = (show.tracks || []).filter((t: any) => t.audioUrl && !t.fileId);
+      const tracksToBackup = (show.tracks || []).filter((t) => t.audioUrl && !t.fileId);
       if (tracksToBackup.length === 0) {
         return res.json({ success: true, message: 'Todos os episódios já estão salvos no Telegram!', updatedShow: show });
       }
@@ -1138,7 +1188,7 @@ export function registerPodcastsRoutes(
             updatedAt: Date.now()
           });
           setTimeout(() => activeUploadsMap.delete(trackUploadId), 6000);
-        } catch (err: any) {
+        } catch (err: unknown) {
           console.error(`Error backing up track ${track.title}:`, err);
           activeUploadsMap.set(trackUploadId, {
             uploadId: trackUploadId,
@@ -1148,7 +1198,7 @@ export function registerPodcastsRoutes(
             progress: 0,
             speed: 'Erro',
             stage: 'error',
-            stageLabel: err.message || 'Falha no backup do episódio',
+            stageLabel: getErrorMessage(err, 'Falha no backup do episódio'),
             updatedAt: Date.now()
           });
           setTimeout(() => activeUploadsMap.delete(trackUploadId), 8000);
@@ -1161,9 +1211,9 @@ export function registerPodcastsRoutes(
         backedUpCount,
         updatedShow
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error backing up all podcast episodes to Telegram:', error);
-      res.status(500).json({ error: error.message || 'Erro ao realizar backup dos episódios no Telegram' });
+      res.status(500).json({ error: getErrorMessage(error, 'Erro ao realizar backup dos episódios no Telegram') });
     }
   };
 

@@ -4,8 +4,9 @@ import vm from 'vm';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { fileURLToPath } from 'url';
-import { Innertube, UniversalCache, Constants, Utils, Platform } from 'youtubei.js';
+import { Innertube, UniversalCache, Constants, Utils, Platform, type YT, type Misc, type Player } from 'youtubei.js';
 import { extractYouTubeVideoId } from './youtube-parser.js';
+import { getErrorMessage } from './utils/errors.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -13,7 +14,8 @@ const execFileAsync = promisify(execFile);
 // Note: youtubei.js ships a throwing stub at Platform.shim.eval by default, so we must always override it.
 // codeGeneration: { strings: false, wasm: false } blocks eval()/Function() escapes inside the VM context.
 const MAX_YT_EVAL_CODE_BYTES = 4 * 1024 * 1024;
-Platform.shim.eval = async (data: any, env: Record<string, any>) => {
+type ShimEvalParams = Parameters<typeof Platform.shim.eval>;
+Platform.shim.eval = async (data: ShimEvalParams[0], env: ShimEvalParams[1]) => {
   const rawOutput = typeof data?.output === 'string' ? data.output : '';
   if (!rawOutput || rawOutput.length > MAX_YT_EVAL_CODE_BYTES) {
     throw new Error('Código decipher do YouTube ausente ou acima do limite permitido');
@@ -121,17 +123,17 @@ export interface YouTubeDownloadResult {
 
 interface HdStreamCandidate {
   client: InnertubeClientName;
-  info: any;
-  videoFormat: any;
-  audioFormat: any;
+  info: YT.VideoInfo;
+  videoFormat: Misc.Format;
+  audioFormat: Misc.Format;
   videoUrl: string;
   audioUrl: string;
 }
 
 interface ProgressiveStreamCandidate {
   client: InnertubeClientName;
-  info: any;
-  format: any;
+  info: YT.VideoInfo;
+  format: Misc.Format;
   url: string | null;
 }
 
@@ -142,11 +144,15 @@ async function writeWebStreamToFile(
   onChunkProgress?: (downloaded: number, total: number) => void
 ): Promise<number> {
   const writer = fs.createWriteStream(destPath);
+  const reader = stream.getReader();
   let downloaded = 0;
 
   try {
-    for await (const chunk of stream as any) {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      const buf = Buffer.from(value);
       downloaded += buf.length;
       if (!writer.write(buf)) {
         await new Promise<void>((resolve, reject) => {
@@ -177,6 +183,7 @@ async function writeWebStreamToFile(
     return downloaded;
   } catch (err) {
     writer.destroy();
+    await reader.cancel().catch(() => {});
     throw err;
   }
 }
@@ -189,7 +196,7 @@ function formatSpeed(bytesPerSec: number): string {
   return `${Math.round(kbps)} KB/s`;
 }
 
-function isUsableFormat(f: any): boolean {
+function isUsableFormat(f: Misc.Format | null | undefined): f is Misc.Format {
   return Boolean(
     f &&
     !f.drm_families &&
@@ -213,7 +220,7 @@ function isAllowedYouTubeMediaUrl(rawUrl: string): boolean {
   }
 }
 
-async function tryDecipherFormatUrl(format: any, player: any): Promise<string | null> {
+async function tryDecipherFormatUrl(format: Misc.Format, player: Player | undefined): Promise<string | null> {
   if (!isUsableFormat(format)) return null;
   try {
     const deciphered = await format.decipher(player);
@@ -327,7 +334,7 @@ async function downloadUrlToFileParallel(
         const { start, end } = ranges[idx];
         const expectedLen = end - start + 1;
 
-        let lastErr: any = null;
+        let lastErr: unknown = null;
         for (let attempt = 0; attempt < 3; attempt++) {
           if (poolAbort.signal.aborted) break;
           if (attempt > 0) {
@@ -369,11 +376,12 @@ async function downloadUrlToFileParallel(
             onDeltaBytes?.(buf.length, downloaded);
             lastErr = null;
             break;
-          } catch (err: any) {
+          } catch (err: unknown) {
             clearTimeout(timeoutId);
             lastErr = err;
             // Don't retry 403/404 three times per worker
-            if (err?.message === 'HTTP 403' || err?.message === 'HTTP 404') {
+            const msg = getErrorMessage(err, '');
+            if (msg === 'HTTP 403' || msg === 'HTTP 404') {
               break;
             }
           } finally {
@@ -407,14 +415,14 @@ async function resolveStreamCandidates(
   hdCandidate: HdStreamCandidate | null;
   progCandidate: ProgressiveStreamCandidate | null;
   fallbackProgCandidate: ProgressiveStreamCandidate | null;
-  fallbackInfo: any;
-  lastError: any;
+  fallbackInfo: YT.VideoInfo | null;
+  lastError: unknown;
 }> {
   let hdCandidate: HdStreamCandidate | null = null;
   let progCandidate: ProgressiveStreamCandidate | null = null;
   let fallbackProgCandidate: ProgressiveStreamCandidate | null = null;
-  let fallbackInfo: any = null;
-  let lastError: any = null;
+  let fallbackInfo: YT.VideoInfo | null = null;
+  let lastError: unknown = null;
 
   for (const client of clients) {
     try {
@@ -424,17 +432,17 @@ async function resolveStreamCandidates(
       }
 
       const adaptive = Array.isArray(candidate?.streaming_data?.adaptive_formats)
-        ? (candidate.streaming_data.adaptive_formats as any[])
+        ? candidate.streaming_data.adaptive_formats
         : [];
       const progressive = Array.isArray(candidate?.streaming_data?.formats)
-        ? (candidate.streaming_data.formats as any[])
+        ? candidate.streaming_data.formats
         : [];
 
       // 1. Check for a verified HTTP 200 progressive video+audio MP4 format
       if (!progCandidate && progressive.length > 0) {
         const pFmt =
-          progressive.find((f: any) => isUsableFormat(f) && f.has_video && f.has_audio && f.mime_type?.includes('video/mp4')) ||
-          progressive.find((f: any) => isUsableFormat(f) && f.has_video && f.has_audio);
+          progressive.find((f) => isUsableFormat(f) && f.has_video && f.has_audio && f.mime_type?.includes('video/mp4')) ||
+          progressive.find((f) => isUsableFormat(f) && f.has_video && f.has_audio);
 
         if (pFmt) {
           const pUrl = await tryDecipherFormatUrl(pFmt, yt.session.player);
@@ -495,7 +503,7 @@ async function resolveStreamCandidates(
       if (progCandidate && (client === 'ANDROID' || client === 'MWEB' || client === 'WEB')) {
         break;
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       lastError = err;
     }
   }
@@ -547,7 +555,7 @@ export async function downloadYouTubeVideoToFile(
   if (!metaInfo) {
     cachedInnertube = null;
     throw new Error(
-      lastError?.message || 'Não foi possível obter os fluxos de vídeo do YouTube (vídeo privado, removido ou restrito).'
+      getErrorMessage(lastError, 'Não foi possível obter os fluxos de vídeo do YouTube (vídeo privado, removido ou restrito).')
     );
   }
 
@@ -597,8 +605,8 @@ export async function downloadYouTubeVideoToFile(
               reportCombinedProgress();
             });
             return;
-          } catch (rangeErr: any) {
-            console.warn(`[YouTubeDownloader] Parallel range failed for ${type}, falling back to direct stream:`, rangeErr?.message || rangeErr);
+          } catch (rangeErr: unknown) {
+            console.warn(`[YouTubeDownloader] Parallel range failed for ${type}, falling back to direct stream:`, getErrorMessage(rangeErr));
             try { if (fs.existsSync(dest)) fs.unlinkSync(dest); } catch {}
           }
         }
@@ -609,8 +617,8 @@ export async function downloadYouTubeVideoToFile(
             reportCombinedProgress();
           });
           return;
-        } catch (directErr: any) {
-          console.warn(`[YouTubeDownloader] Direct stream failed for ${type}, falling back to innertube download:`, directErr?.message || directErr);
+        } catch (directErr: unknown) {
+          console.warn(`[YouTubeDownloader] Direct stream failed for ${type}, falling back to innertube download:`, getErrorMessage(directErr));
           try { if (fs.existsSync(dest)) fs.unlinkSync(dest); } catch {}
         }
         trackDownloaded[type] = 0;
@@ -661,8 +669,8 @@ export async function downloadYouTubeVideoToFile(
         title: videoTitle,
         durationSeconds,
       };
-    } catch (hdErr: any) {
-      console.warn('[YouTubeDownloader] HD mux fallback to progressive:', hdErr?.message || hdErr);
+    } catch (hdErr: unknown) {
+      console.warn('[YouTubeDownloader] HD mux fallback to progressive:', getErrorMessage(hdErr));
       try { if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath); } catch {}
     } finally {
       try { if (fs.existsSync(tmpVideoPath)) fs.unlinkSync(tmpVideoPath); } catch {}
@@ -713,8 +721,8 @@ export async function downloadYouTubeVideoToFile(
           });
         });
         downloadedOk = true;
-      } catch (rangeErr: any) {
-        console.warn('[YouTubeDownloader] Progressive parallel range fallback to direct stream:', rangeErr?.message || rangeErr);
+      } catch (rangeErr: unknown) {
+        console.warn('[YouTubeDownloader] Progressive parallel range fallback to direct stream:', getErrorMessage(rangeErr));
         try { if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath); } catch {}
       }
     }
@@ -732,8 +740,8 @@ export async function downloadYouTubeVideoToFile(
           });
         });
         downloadedOk = true;
-      } catch (directErr: any) {
-        console.warn('[YouTubeDownloader] Progressive direct GET fallback to innertube stream:', directErr?.message || directErr);
+      } catch (directErr: unknown) {
+        console.warn('[YouTubeDownloader] Progressive direct GET fallback to innertube stream:', getErrorMessage(directErr));
         try { if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath); } catch {}
       }
     }

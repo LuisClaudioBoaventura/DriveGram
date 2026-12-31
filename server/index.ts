@@ -472,7 +472,7 @@ app.get('/api/files', (req, res) => {
   res.json(db.getFiles(parentId));
 });
 
-interface ServerUploadProgress {
+export interface ServerUploadProgress {
   uploadId: string;
   fileName: string;
   size: number;

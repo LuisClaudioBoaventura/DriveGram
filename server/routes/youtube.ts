@@ -3,13 +3,32 @@ import path from 'path';
 import type express from 'express';
 import type { db as dbInstance } from '../database.js';
 import type { telegramService as telegramServiceInstance } from '../telegram.js';
-import { parseYouTubeUrl, extractYouTubeVideoId } from '../youtube-parser.js';
+import type { ServerUploadProgress } from '../index.js';
+import type { AudioShow, Course, DriveItem, MovieVideo, RecipeVideo, SeriesShow } from '../../src/types/index.js';
+import { parseYouTubeUrl, extractYouTubeVideoId, type YouTubeVideoItem } from '../youtube-parser.js';
 import { downloadYouTubeVideoToFile } from '../youtube-downloader.js';
+import { getErrorMessage } from '../utils/errors.js';
+
+type YouTubeImportResponse =
+  | { success: true; targetType: 'course'; item: Course }
+  | { success: true; targetType: 'podcast'; item: AudioShow }
+  | { success: true; targetType: 'series'; item: SeriesShow }
+  | { success: true; targetType: 'recipe'; item: RecipeVideo | undefined; items: RecipeVideo[] }
+  | { success: true; targetType: 'video'; items: MovieVideo[] };
+
+interface YouTubeSaveTaskResult {
+  success: true;
+  alreadySaved?: boolean;
+  file: DriveItem;
+  series?: SeriesShow;
+  course?: Course;
+  video?: MovieVideo | RecipeVideo;
+}
 
 export interface YouTubeRouteDeps {
   db: typeof dbInstance;
   telegramService: typeof telegramServiceInstance;
-  activeUploadsMap: Map<string, any>;
+  activeUploadsMap: Map<string, ServerUploadProgress>;
   uploadsDir: string;
 }
 
@@ -28,9 +47,9 @@ export function registerYouTubeRoutes(
       }
       const result = await parseYouTubeUrl(url);
       res.json(result);
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error parsing YouTube URL:', error);
-      res.status(500).json({ error: error.message || 'Falha ao processar link do YouTube' });
+      res.status(500).json({ error: getErrorMessage(error, 'Falha ao processar link do YouTube') });
     }
   });
 
@@ -52,7 +71,7 @@ export function registerYouTubeRoutes(
       if (!title || !title.trim()) {
         return res.status(400).json({ error: 'Título é obrigatório' });
       }
-      const videos = Array.isArray(selectedVideos) && selectedVideos.length > 0 ? selectedVideos : [];
+      const videos: YouTubeVideoItem[] = Array.isArray(selectedVideos) && selectedVideos.length > 0 ? selectedVideos : [];
       if (videos.length === 0) {
         return res.status(400).json({ error: 'Selecione ao menos um vídeo para importar' });
       }
@@ -89,7 +108,7 @@ export function registerYouTubeRoutes(
         });
       }
 
-      let responseData: any = null;
+      let responseData: YouTubeImportResponse;
 
       // 1. IMPORT AS COURSE
       if (targetType === 'course') {
@@ -108,7 +127,7 @@ export function registerYouTubeRoutes(
               id: `mod-${Date.now()}-1`,
               title: 'Aulas do Conteúdo',
               order: 1,
-              lessons: videos.map((v: any, idx: number) => ({
+              lessons: videos.map((v, idx) => ({
                 id: `les-${Date.now()}-${idx}`,
                 title: v.title,
                 duration: v.duration || '00:00',
@@ -125,7 +144,10 @@ export function registerYouTubeRoutes(
         responseData = { success: true, targetType: 'course', item: newCourse };
       } else if (targetType === 'podcast' || targetType === 'audio') {
         // 2. IMPORT AS PODCAST / AUDIO SHOW
-        const podcastFolder = db.getOrCreatePodcastFolder({ title: title.trim(), showType: 'podcast' } as any, folderId || undefined);
+        const podcastFolder = db.getOrCreatePodcastFolder(
+          { id: '', title: title.trim(), showType: 'podcast', tracks: [], createdAt: '', updatedAt: '' },
+          folderId || undefined
+        );
         const finalFolderId = podcastFolder.id;
 
         const newShow = db.saveAudioShow({
@@ -138,7 +160,7 @@ export function registerYouTubeRoutes(
           description: description || '',
           coverImage: finalCoverUrl,
           folderId: finalFolderId,
-          tracks: videos.map((v: any, idx: number) => ({
+          tracks: videos.map((v, idx) => ({
             id: `track-${Date.now()}-${idx}`,
             title: v.title,
             artist: author || 'YouTube',
@@ -175,7 +197,7 @@ export function registerYouTubeRoutes(
               id: `season-${Date.now()}-1`,
               seasonNumber: 1,
               title: 'Temporada 1',
-              episodes: videos.map((v: any, idx: number) => ({
+              episodes: videos.map((v, idx) => ({
                 id: `ep-${Date.now()}-${idx}`,
                 seasonNumber: 1,
                 episodeNumber: idx + 1,
@@ -273,16 +295,16 @@ export function registerYouTubeRoutes(
 
             if (!telegramCoverUrl || telegramCoverUrl === rawCoverUrl) return;
 
-            if (capturedType === 'course' && capturedResponse?.item?.id) {
+            if (capturedResponse.targetType === 'course' && capturedResponse.item?.id) {
               const existing = db.getCourseById(capturedResponse.item.id);
               if (existing) db.saveCourse({ ...existing, coverImage: telegramCoverUrl });
-            } else if ((capturedType === 'podcast' || capturedType === 'audio') && capturedResponse?.item?.id) {
+            } else if (capturedResponse.targetType === 'podcast' && capturedResponse.item?.id) {
               const existing = db.getAudioShowById(capturedResponse.item.id);
               if (existing) db.saveAudioShow({ ...existing, coverImage: telegramCoverUrl });
-            } else if (capturedType === 'series' && capturedResponse?.item?.id) {
+            } else if (capturedResponse.targetType === 'series' && capturedResponse.item?.id) {
               const existing = db.getSeriesById(capturedResponse.item.id);
               if (existing) db.saveSeries({ ...existing, coverImage: telegramCoverUrl });
-            } else if (capturedType === 'recipe' && Array.isArray(capturedResponse?.items)) {
+            } else if (capturedResponse.targetType === 'recipe') {
               let changed = false;
               for (const item of capturedResponse.items) {
                 const existing = db.getRecipeById(item.id);
@@ -292,10 +314,10 @@ export function registerYouTubeRoutes(
                 }
               }
               if (changed) db.saveDatabase();
-            } else if (Array.isArray(capturedResponse?.items)) {
+            } else if (capturedResponse.targetType === 'video') {
               let changed = false;
               for (const item of capturedResponse.items) {
-                const existing = db.getVideos().find((v: any) => v.id === item.id);
+                const existing = db.getVideos().find((v) => v.id === item.id);
                 if (existing && existing.coverImage === rawCoverUrl) {
                   db.saveVideo({ ...existing, coverImage: telegramCoverUrl }, true);
                   changed = true;
@@ -325,7 +347,8 @@ export function registerYouTubeRoutes(
       }
 
       return res.json(responseData);
-    } catch (error: any) {
+    } catch (error: unknown) {
+      const message = getErrorMessage(error, 'Falha ao importar conteúdo do YouTube');
       if (uploadId) {
         activeUploadsMap.set(uploadId, {
           uploadId,
@@ -335,17 +358,17 @@ export function registerYouTubeRoutes(
           progress: 0,
           speed: 'Erro',
           stage: 'error',
-          stageLabel: error.message || 'Falha ao importar do YouTube',
+          stageLabel: message,
           updatedAt: Date.now()
         });
         setTimeout(() => activeUploadsMap.delete(uploadId), 8000);
       }
       console.error('Error importing YouTube content:', error);
-      res.status(500).json({ error: error.message || 'Falha ao importar conteúdo do YouTube' });
+      res.status(500).json({ error: message });
     }
   });
 
-  const inFlightYouTubeSavesMap = new Map<string, Promise<any>>();
+  const inFlightYouTubeSavesMap = new Map<string, Promise<YouTubeSaveTaskResult>>();
 
   app.post('/api/youtube/save-to-telegram', async (req, res) => {
     const {
@@ -371,39 +394,39 @@ export function registerYouTubeRoutes(
       try {
         const result = await existingTask;
         return res.json(result);
-      } catch (err: any) {
-        return res.status(500).json({ error: err?.message || 'Falha ao salvar vídeo no Telegram' });
+      } catch (err: unknown) {
+        return res.status(500).json({ error: getErrorMessage(err, 'Falha ao salvar vídeo no Telegram') });
       }
     }
 
     const uploadId = providedUploadId || `yt-save-${ytId}-${Date.now()}`;
     const displayTitle = (title || `YouTube-${ytId}`).trim();
 
-    const runSaveTask = async () => {
+    const runSaveTask = async (): Promise<YouTubeSaveTaskResult> => {
       // 1. Check if already saved in DB
-      const allNonTrashFiles = db.getAllFiles().filter((f: any) => !f.isTrash);
+      const allNonTrashFiles = db.getAllFiles().filter((f) => !f.isTrash);
       if (targetType === 'series_episode' && parentId && episodeId) {
-        const s = db.getSeries().find((x: any) => x.id === parentId);
-        const ep = s?.seasons?.flatMap((sn: any) => sn.episodes || []).find((e: any) => e.id === episodeId);
+        const s = db.getSeries().find((x) => x.id === parentId);
+        const ep = s?.seasons?.flatMap((sn) => sn.episodes || []).find((e) => e.id === episodeId);
         if (ep?.fileId) {
-          const existingFile = allNonTrashFiles.find((f: any) => f.id === ep.fileId);
+          const existingFile = allNonTrashFiles.find((f) => f.id === ep.fileId);
           if (existingFile) {
             return { success: true, alreadySaved: true, file: existingFile, series: s };
           }
         }
       } else if (targetType === 'course_lesson' && parentId && lessonId) {
-        const c = db.getCourses().find((x: any) => x.id === parentId);
-        const lesson = c?.modules?.flatMap((m: any) => m.lessons || []).find((l: any) => l.id === lessonId);
+        const c = db.getCourses().find((x) => x.id === parentId);
+        const lesson = c?.modules?.flatMap((m) => m.lessons || []).find((l) => l.id === lessonId);
         if (lesson?.fileId) {
-          const existingFile = allNonTrashFiles.find((f: any) => f.id === lesson.fileId);
+          const existingFile = allNonTrashFiles.find((f) => f.id === lesson.fileId);
           if (existingFile) {
             return { success: true, alreadySaved: true, file: existingFile, course: c };
           }
         }
       } else if (targetType === 'movie_video' && videoId) {
-        const v = db.getVideos().find((x: any) => x.id === videoId);
+        const v = db.getVideos().find((x) => x.id === videoId);
         if (v?.fileId) {
-          const existingFile = allNonTrashFiles.find((f: any) => f.id === v.fileId);
+          const existingFile = allNonTrashFiles.find((f) => f.id === v.fileId);
           if (existingFile) {
             return { success: true, alreadySaved: true, file: existingFile, video: v };
           }
@@ -411,7 +434,7 @@ export function registerYouTubeRoutes(
       } else if (targetType === 'recipe' && videoId) {
         const r = db.getRecipeById(videoId);
         if (r?.fileId) {
-          const existingFile = allNonTrashFiles.find((f: any) => f.id === r.fileId);
+          const existingFile = allNonTrashFiles.find((f) => f.id === r.fileId);
           if (existingFile) {
             return { success: true, alreadySaved: true, file: existingFile, video: r };
           }
@@ -460,12 +483,13 @@ export function registerYouTubeRoutes(
 
       // 4. Resolve target folderId
       let targetFolderId: string | null = folderId || null;
-      let targetSeries: any = null;
-      let targetCourse: any = null;
-      let targetVideo: any = null;
+      let targetSeries: SeriesShow | undefined = undefined;
+      let targetCourse: Course | undefined = undefined;
+      let targetVideo: MovieVideo | undefined = undefined;
+      let targetRecipe: RecipeVideo | undefined = undefined;
 
       if (targetType === 'series_episode' && parentId) {
-        targetSeries = db.getSeries().find((x: any) => x.id === parentId);
+        targetSeries = db.getSeries().find((x) => x.id === parentId);
         if (targetSeries) {
           targetFolderId = targetSeries.folderId || db.getOrCreateSeriesFolder(targetSeries.title).id;
           if (!targetSeries.folderId && targetFolderId) {
@@ -473,7 +497,7 @@ export function registerYouTubeRoutes(
           }
         }
       } else if (targetType === 'course_lesson' && parentId) {
-        targetCourse = db.getCourses().find((x: any) => x.id === parentId);
+        targetCourse = db.getCourses().find((x) => x.id === parentId);
         if (targetCourse) {
           targetFolderId = targetCourse.folderId || db.getOrCreateCourseFolder(targetCourse.title).id;
           if (!targetCourse.folderId && targetFolderId) {
@@ -481,14 +505,14 @@ export function registerYouTubeRoutes(
           }
         }
       } else if (targetType === 'movie_video' && videoId) {
-        targetVideo = db.getVideos().find((x: any) => x.id === videoId);
+        targetVideo = db.getVideos().find((x) => x.id === videoId);
         if (targetVideo) {
           targetFolderId = targetVideo.folderId || null;
         }
       } else if (targetType === 'recipe' && videoId) {
-        targetVideo = db.getRecipeById(videoId);
-        if (targetVideo) {
-          const existingFolder = targetVideo.folderId ? db.getFolderById(targetVideo.folderId) : null;
+        targetRecipe = db.getRecipeById(videoId);
+        if (targetRecipe) {
+          const existingFolder = targetRecipe.folderId ? db.getFolderById(targetRecipe.folderId) : null;
           targetFolderId = (existingFolder && !existingFolder.isTrash)
             ? existingFolder.id
             : db.getOrCreateRecipeFolder().id;
@@ -551,7 +575,7 @@ export function registerYouTubeRoutes(
         (targetType === 'series_episode' && Boolean(targetSeries && episodeId)) ||
         (targetType === 'course_lesson' && Boolean(targetCourse && lessonId)) ||
         (targetType === 'movie_video' && Boolean(targetVideo)) ||
-        (targetType === 'recipe' && Boolean(targetVideo));
+        (targetType === 'recipe' && Boolean(targetRecipe));
 
       const newFile = db.createFile({
         name: dlResult.fileName,
@@ -574,13 +598,13 @@ export function registerYouTubeRoutes(
       }, willSaveLinkedEntity);
 
       // 7. Link fileId to the corresponding SeriesEpisode / Lesson / MovieVideo
-      let updatedSeries: any = undefined;
-      let updatedCourse: any = undefined;
-      let updatedVideo: any = undefined;
+      let updatedSeries: SeriesShow | undefined = undefined;
+      let updatedCourse: Course | undefined = undefined;
+      let updatedVideo: MovieVideo | RecipeVideo | undefined = undefined;
 
       if (targetType === 'series_episode' && targetSeries && episodeId) {
         for (const season of targetSeries.seasons || []) {
-          const ep = (season.episodes || []).find((e: any) => e.id === episodeId);
+          const ep = (season.episodes || []).find((e) => e.id === episodeId);
           if (ep) {
             ep.fileId = newFile.id;
             if (dlResult.durationSeconds && !ep.durationSeconds) {
@@ -592,7 +616,7 @@ export function registerYouTubeRoutes(
         updatedSeries = db.saveSeries(targetSeries);
       } else if (targetType === 'course_lesson' && targetCourse && lessonId) {
         for (const mod of targetCourse.modules || []) {
-          const lesson = (mod.lessons || []).find((l: any) => l.id === lessonId);
+          const lesson = (mod.lessons || []).find((l) => l.id === lessonId);
           if (lesson) {
             lesson.fileId = newFile.id;
             if (dlResult.durationSeconds && !lesson.durationSeconds) {
@@ -608,15 +632,15 @@ export function registerYouTubeRoutes(
           targetVideo.durationSeconds = dlResult.durationSeconds;
         }
         updatedVideo = db.saveVideo(targetVideo);
-      } else if (targetType === 'recipe' && targetVideo) {
-        targetVideo.fileId = newFile.id;
-        if (targetFolderId && targetVideo.folderId !== targetFolderId) {
-          targetVideo.folderId = targetFolderId;
+      } else if (targetType === 'recipe' && targetRecipe) {
+        targetRecipe.fileId = newFile.id;
+        if (targetFolderId && targetRecipe.folderId !== targetFolderId) {
+          targetRecipe.folderId = targetFolderId;
         }
-        if (dlResult.durationSeconds && !targetVideo.durationSeconds) {
-          targetVideo.durationSeconds = dlResult.durationSeconds;
+        if (dlResult.durationSeconds && !targetRecipe.durationSeconds) {
+          targetRecipe.durationSeconds = dlResult.durationSeconds;
         }
-        updatedVideo = db.saveRecipe(targetVideo);
+        updatedVideo = db.saveRecipe(targetRecipe);
       }
 
       // 8. Sync metadata manifest to Telegram in background
@@ -644,7 +668,7 @@ export function registerYouTubeRoutes(
       };
     };
 
-    const taskPromise = runSaveTask().catch((error: any) => {
+    const taskPromise = runSaveTask().catch((error: unknown) => {
       activeUploadsMap.set(uploadId, {
         uploadId,
         fileName: displayTitle,
@@ -653,7 +677,7 @@ export function registerYouTubeRoutes(
         progress: 0,
         speed: 'Erro',
         stage: 'error',
-        stageLabel: error?.message || 'Falha ao salvar no Telegram',
+        stageLabel: getErrorMessage(error, 'Falha ao salvar no Telegram'),
         updatedAt: Date.now()
       });
       setTimeout(() => activeUploadsMap.delete(uploadId), 8000);
@@ -667,9 +691,9 @@ export function registerYouTubeRoutes(
     try {
       const result = await taskPromise;
       return res.json(result);
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('[YouTube SaveToTelegram] Error:', error);
-      return res.status(500).json({ error: error?.message || 'Falha ao salvar vídeo do YouTube no Telegram' });
+      return res.status(500).json({ error: getErrorMessage(error, 'Falha ao salvar vídeo do YouTube no Telegram') });
     }
   });
 }
