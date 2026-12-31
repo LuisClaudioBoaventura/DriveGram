@@ -15,7 +15,9 @@ import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.net.wifi.WifiManager;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.util.Log;
 
@@ -23,6 +25,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -52,6 +58,28 @@ public class DriveGramService extends Service {
     private static final long WAKELOCK_TIMEOUT_MS = 4L * 60L * 60L * 1000L; // 4h safety cap
     private static final int MAX_ARTWORK_BYTES = 2 * 1024 * 1024;
     private static final int MAX_ARTWORK_PX = 256;
+    private static final int MAX_ARTWORK_REDIRECTS = 3;
+    private static final Set<String> ALLOWED_ARTWORK_HOSTS = new HashSet<>(Arrays.asList(
+        "i.ytimg.com",
+        "img.youtube.com",
+        "yt3.ggpht.com",
+        "m.media-amazon.com",
+        "ia.media-imdb.com",
+        "books.google.com",
+        "image.tmdb.org",
+        "images.unsplash.com",
+        "is1-ssl.mzstatic.com",
+        "is2-ssl.mzstatic.com",
+        "is3-ssl.mzstatic.com",
+        "is4-ssl.mzstatic.com",
+        "is5-ssl.mzstatic.com"
+    ));
+
+    private static volatile boolean isRunning = false;
+
+    public static boolean isServiceRunning() {
+        return isRunning;
+    }
 
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
@@ -59,25 +87,28 @@ public class DriveGramService extends Service {
     private MediaSession mediaSession;
     private NotificationManager notificationManager;
     private ExecutorService artworkExecutor;
+    private Handler mainHandler;
 
     private String currentTitle = "DriveGram";
     private String currentSubtitle = "Reprodução ativa";
-    private String currentArtworkUrl = "";
+    private volatile String currentArtworkUrl = "";
     private Bitmap currentArtworkBitmap = null;
     private boolean currentIsPlaying = false;
     private long currentPositionMs = 0L;
     private long currentDurationMs = 0L;
     private boolean currentHasNext = false;
     private boolean currentHasPrev = false;
-    private boolean isForeground = false;
+    private volatile boolean isForeground = false;
 
     @Override
     public void onCreate() {
         super.onCreate();
         Log.d(TAG, "DriveGramService created");
+        isRunning = true;
 
         notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         artworkExecutor = Executors.newSingleThreadExecutor();
+        mainHandler = new Handler(Looper.getMainLooper());
 
         createNotificationChannel();
         initLocks();
@@ -432,24 +463,56 @@ public class DriveGramService extends Service {
         }
     }
 
-    private boolean isAllowedArtworkUrl(String url) {
-        return url.startsWith("http://127.0.0.1:5000/")
-            || url.startsWith("http://localhost:5000/")
-            || url.startsWith("https://");
+    private boolean isAllowedArtworkUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+        try {
+            URL parsed = new URL(rawUrl.trim());
+            String protocol = parsed.getProtocol() != null ? parsed.getProtocol().toLowerCase(Locale.ROOT) : "";
+            String host = parsed.getHost() != null ? parsed.getHost().toLowerCase(Locale.ROOT) : "";
+            int port = parsed.getPort();
+            if ("http".equals(protocol)) {
+                return ("127.0.0.1".equals(host) || "localhost".equals(host)) && port == 5000;
+            }
+            if ("https".equals(protocol)) {
+                return ALLOWED_ARTWORK_HOSTS.contains(host) || host.endsWith(".googleusercontent.com");
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
-    private void loadArtworkAsync(String artworkUrl) {
+    private void loadArtworkAsync(final String artworkUrl) {
         if (artworkExecutor == null || !isAllowedArtworkUrl(artworkUrl)) return;
         artworkExecutor.execute(() -> {
             HttpURLConnection conn = null;
             try {
-                URL url = new URL(artworkUrl);
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(3000);
-                conn.setReadTimeout(3000);
-                conn.setInstanceFollowRedirects(true);
-                conn.setRequestMethod("GET");
-                if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) {
+                String currentUrlStr = artworkUrl;
+                int responseCode = -1;
+                for (int hop = 0; hop <= MAX_ARTWORK_REDIRECTS; hop++) {
+                    if (!isAllowedArtworkUrl(currentUrlStr)) return;
+                    URL url = new URL(currentUrlStr);
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setConnectTimeout(3000);
+                    conn.setReadTimeout(3000);
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setRequestMethod("GET");
+                    responseCode = conn.getResponseCode();
+                    if (responseCode == HttpURLConnection.HTTP_MOVED_PERM
+                        || responseCode == HttpURLConnection.HTTP_MOVED_TEMP
+                        || responseCode == HttpURLConnection.HTTP_SEE_OTHER
+                        || responseCode == 307
+                        || responseCode == 308) {
+                        String location = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        conn = null;
+                        if (location == null || location.trim().isEmpty()) return;
+                        currentUrlStr = new URL(url, location.trim()).toString();
+                        continue;
+                    }
+                    break;
+                }
+                if (conn == null || responseCode < 200 || responseCode >= 300) {
                     return;
                 }
                 byte[] bytes;
@@ -478,15 +541,20 @@ public class DriveGramService extends Service {
 
                 BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
                 decodeOpts.inSampleSize = sampleSize;
-                Bitmap decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, decodeOpts);
+                final Bitmap decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, decodeOpts);
                 if (decoded == null) return;
 
-                if (artworkUrl.equals(currentArtworkUrl) && isForeground) {
-                    currentArtworkBitmap = decoded;
-                    updateMediaSessionState();
-                    if (notificationManager != null) {
-                        notificationManager.notify(NOTIFICATION_ID, buildNotification());
-                    }
+                final Handler handler = mainHandler;
+                if (handler != null) {
+                    handler.post(() -> {
+                        if (isRunning && artworkUrl.equals(currentArtworkUrl) && isForeground) {
+                            currentArtworkBitmap = decoded;
+                            updateMediaSessionState();
+                            if (notificationManager != null) {
+                                notificationManager.notify(NOTIFICATION_ID, buildNotification());
+                            }
+                        }
+                    });
                 }
             } catch (Throwable t) {
                 Log.d(TAG, "Artwork fetch notice: " + t.getMessage());
@@ -498,6 +566,10 @@ public class DriveGramService extends Service {
 
     private void stopMediaAndService() {
         currentIsPlaying = false;
+        isForeground = false;
+        isRunning = false;
+        currentArtworkUrl = "";
+        currentArtworkBitmap = null;
         releasePlaybackLocks();
         if (mediaSession != null) {
             try {
@@ -511,7 +583,6 @@ public class DriveGramService extends Service {
                 stopForeground(true);
             }
         } catch (Throwable ignored) {}
-        isForeground = false;
         stopSelf();
     }
 
@@ -525,7 +596,13 @@ public class DriveGramService extends Service {
     public void onDestroy() {
         super.onDestroy();
         Log.d(TAG, "DriveGramService destroyed");
+        isRunning = false;
+        isForeground = false;
         releasePlaybackLocks();
+        if (mainHandler != null) {
+            mainHandler.removeCallbacksAndMessages(null);
+            mainHandler = null;
+        }
         if (mediaSession != null) {
             try {
                 mediaSession.setActive(false);
@@ -537,7 +614,6 @@ public class DriveGramService extends Service {
             artworkExecutor.shutdownNow();
             artworkExecutor = null;
         }
-        isForeground = false;
     }
 
     @Override

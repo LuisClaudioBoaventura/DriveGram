@@ -130,6 +130,10 @@ describe('integration: embedded server security & Red Locker auth', () => {
     assert.equal(tauriRes.headers['x-frame-options'], 'SAMEORIGIN');
     assert.equal(tauriRes.headers['x-content-type-options'], 'nosniff');
     assert.equal(tauriRes.headers['referrer-policy'], 'no-referrer');
+    const csp = String(tauriRes.headers['content-security-policy'] || '');
+    assert.ok(csp.includes("default-src 'self'"), 'CSP must include default-src self');
+    assert.ok(csp.includes("object-src 'none'"), 'CSP must forbid object-src');
+    assert.ok(!csp.includes('unsafe-eval'), 'CSP must not allow unsafe-eval');
     assert.equal(tauriRes.headers['access-control-allow-origin'], 'http://tauri.localhost');
     assert.equal(tauriRes.headers['x-powered-by'], undefined);
 

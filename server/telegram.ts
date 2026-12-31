@@ -7,6 +7,7 @@ import { fileURLToPath } from 'url';
 
 const gzipAsync = promisify(zlib.gzip);
 const gunzipAsync = promisify(zlib.gunzip);
+const MAX_MANIFEST_UNCOMPRESSED_BYTES = 64 * 1024 * 1024; // 64 MB safety cap against gzip bombs
 import { TelegramClient, Api } from 'telegram';
 import { LAYER } from 'telegram/tl/AllTLObjects.js';
 import { NewMessage } from 'telegram/events/index.js';
@@ -1209,7 +1210,9 @@ class TelegramService {
       }
       const rawBuf = await fs.promises.readFile(tempPath);
       const isGzip = rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b;
-      const jsonBuf = isGzip ? await gunzipAsync(rawBuf) : rawBuf;
+      const jsonBuf = isGzip
+        ? await gunzipAsync(rawBuf, { maxOutputLength: MAX_MANIFEST_UNCOMPRESSED_BYTES })
+        : rawBuf;
       if (isGzip) {
         console.log(`[DriveGram Manifest Download] Manifesto descompactado: ${formatBytes(rawBuf.length)} → ${formatBytes(jsonBuf.length)}.`);
       } else {
@@ -1370,9 +1373,11 @@ class TelegramService {
       // Salva o manifesto comprimido em disco para envio seguro via stream no GramJS
       const tempManifestPath = path.join(DATA_DIR, 'drivegram_metadata.json.gz');
       await fs.promises.writeFile(tempManifestPath, manifestGzBuf);
-      // Mantém também um snapshot descomprimido local caso ferramentas externas consultem drivegram_metadata.json
-      const localPlainManifestPath = path.join(DATA_DIR, 'drivegram_metadata.json');
-      fs.promises.writeFile(localPlainManifestPath, manifestRawBuf).catch(() => {});
+      // Snapshot descomprimido opcional apenas quando habilitado para depuração
+      if (process.env.DRIVEGRAM_DEBUG_PLAIN_MANIFEST === '1') {
+        const localPlainManifestPath = path.join(DATA_DIR, 'drivegram_metadata.json');
+        fs.promises.writeFile(localPlainManifestPath, manifestRawBuf).catch(() => {});
+      }
 
       console.log(`[DriveGram Auto-Backup] Manifesto compactado: ${formatBytes(manifestSizeBytes)} → ${formatBytes(uploadSizeBytes)} (-${savingsPct}%).`);
 

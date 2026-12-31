@@ -718,9 +718,13 @@ public class MainActivity extends BridgeActivity {
                 intent.putExtra(DriveGramService.EXTRA_HAS_NEXT, hasNext);
                 intent.putExtra(DriveGramService.EXTRA_HAS_PREV, hasPrev);
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    activity.startForegroundService(intent);
-                } else {
+                if (isPlaying) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        activity.startForegroundService(intent);
+                    } else {
+                        activity.startService(intent);
+                    }
+                } else if (DriveGramService.isServiceRunning()) {
                     activity.startService(intent);
                 }
             } catch (Throwable t) {
@@ -731,9 +735,10 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void clearMediaState() {
             try {
-                Intent intent = new Intent(activity, DriveGramService.class);
-                intent.setAction(DriveGramService.ACTION_CLEAR_MEDIA);
-                activity.startService(intent);
+                if (DriveGramService.isServiceRunning()) {
+                    Intent intent = new Intent(activity, DriveGramService.class);
+                    activity.stopService(intent);
+                }
             } catch (Throwable t) {
                 Log.w(TAG, "clearMediaState bridge notice: " + t.getMessage());
             }

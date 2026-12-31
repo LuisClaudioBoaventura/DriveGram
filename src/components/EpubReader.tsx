@@ -39,60 +39,46 @@ export const EpubReader: React.FC<EpubReaderProps> = ({ file }) => {
   const [theme, setTheme] = useState<'dark' | 'sepia' | 'light'>('dark');
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
-  // Apply theme to rendition
+  const getThemeCss = useCallback((themeName: 'dark' | 'sepia' | 'light'): string => {
+    const palette =
+      themeName === 'sepia'
+        ? { bg: '#fbf0d9', text: '#433422', heading: '#2c1e11', link: '#8b5cf6', font: 'Georgia, serif' }
+        : themeName === 'light'
+          ? { bg: '#ffffff', text: '#1e293b', heading: '#0f172a', link: '#2563eb', font: 'system-ui, -apple-system, sans-serif' }
+          : { bg: '#0e1117', text: '#e2e8f0', heading: '#ffffff', link: '#60a5fa', font: 'system-ui, -apple-system, sans-serif' };
+
+    return `
+      html, body {
+        background: ${palette.bg} !important;
+        color: ${palette.text} !important;
+        font-family: ${palette.font} !important;
+        line-height: 1.7 !important;
+        padding: 0 20px !important;
+      }
+      p, span, li, div, blockquote, td, th { color: ${palette.text} !important; }
+      h1, h2, h3, h4, h5, h6 { color: ${palette.heading} !important; }
+      a { color: ${palette.link} !important; }
+      img { max-width: 100% !important; height: auto !important; }
+    `;
+  }, []);
+
+  // Apply theme directly via a single replaced <style> node per iframe to avoid epub.js cascade sticking
   const applyTheme = useCallback((themeName: 'dark' | 'sepia' | 'light', rendition: Rendition) => {
     if (!rendition) return;
-    
-    rendition.themes.register('dark', {
-      body: {
-        background: '#0e1117 !important',
-        color: '#e2e8f0 !important',
-        'font-family': 'system-ui, -apple-system, sans-serif !important',
-        'line-height': '1.7 !important',
-        padding: '0 20px !important'
-      },
-      p: { color: '#e2e8f0 !important' },
-      h1: { color: '#ffffff !important' },
-      h2: { color: '#ffffff !important' },
-      h3: { color: '#ffffff !important' },
-      a: { color: '#60a5fa !important' },
-      img: { 'max-width': '100% !important', 'height': 'auto !important' }
-    });
-
-    rendition.themes.register('sepia', {
-      body: {
-        background: '#fbf0d9 !important',
-        color: '#433422 !important',
-        'font-family': 'Georgia, serif !important',
-        'line-height': '1.7 !important',
-        padding: '0 20px !important'
-      },
-      p: { color: '#433422 !important' },
-      h1: { color: '#2c1e11 !important' },
-      h2: { color: '#2c1e11 !important' },
-      h3: { color: '#2c1e11 !important' },
-      a: { color: '#8b5cf6 !important' },
-      img: { 'max-width': '100% !important', 'height': 'auto !important' }
-    });
-
-    rendition.themes.register('light', {
-      body: {
-        background: '#ffffff !important',
-        color: '#1e293b !important',
-        'font-family': 'system-ui, -apple-system, sans-serif !important',
-        'line-height': '1.7 !important',
-        padding: '0 20px !important'
-      },
-      p: { color: '#1e293b !important' },
-      h1: { color: '#0f172a !important' },
-      h2: { color: '#0f172a !important' },
-      h3: { color: '#0f172a !important' },
-      a: { color: '#2563eb !important' },
-      img: { 'max-width': '100% !important', 'height': 'auto !important' }
-    });
-
-    rendition.themes.select(themeName);
-  }, []);
+    const css = getThemeCss(themeName);
+    const contentsList = (rendition.getContents?.() as unknown as Array<{ document?: Document }>) || [];
+    for (const content of contentsList) {
+      const doc = content?.document;
+      if (!doc || !doc.head) continue;
+      let styleEl = doc.getElementById('drivegram-epub-theme') as HTMLStyleElement | null;
+      if (!styleEl) {
+        styleEl = doc.createElement('style');
+        styleEl.id = 'drivegram-epub-theme';
+        doc.head.appendChild(styleEl);
+      }
+      styleEl.textContent = css;
+    }
+  }, [getThemeCss]);
 
   const nextPage = useCallback(() => {
     if (renditionRef.current) {
@@ -155,10 +141,19 @@ export const EpubReader: React.FC<EpubReaderProps> = ({ file }) => {
         applyThemeRef.current(latestThemeRef.current, rendition);
         rendition.themes.fontSize(`${latestFontSizeRef.current}%`);
 
-        // Register keydown navigation inside the book iframe
+        // Register active theme and keydown navigation inside every loaded book iframe
         rendition.hooks.content.register((contents: any) => {
-          const doc = contents.document;
+          const doc = contents.document as Document | undefined;
           if (doc) {
+            if (doc.head) {
+              let styleEl = doc.getElementById('drivegram-epub-theme') as HTMLStyleElement | null;
+              if (!styleEl) {
+                styleEl = doc.createElement('style');
+                styleEl.id = 'drivegram-epub-theme';
+                doc.head.appendChild(styleEl);
+              }
+              styleEl.textContent = getThemeCss(latestThemeRef.current);
+            }
             const onKeyDown = (e: KeyboardEvent) => {
               if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
                 nextPageRef.current();

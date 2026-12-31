@@ -21,6 +21,7 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
+import crypto from 'crypto';
 import { pipeline } from 'stream';
 import { execFile, spawn } from 'child_process';
 import { fileURLToPath } from 'url';
@@ -175,6 +176,10 @@ app.use((_req, res, next) => {
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: blob: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' https: blob: data: ws://127.0.0.1:5000 ws://localhost:5000; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com blob: data: about:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
+  );
   next();
 });
 
@@ -1436,9 +1441,14 @@ app.post('/api/media/open-external', (req, res) => {
       execFile(vlcPath, [url, `--meta-title=${safeTitle}`], { windowsHide: true }, () => {});
       return res.json({ success: true, player: 'vlc' });
     } else {
-      const tempM3u = path.join(os.tmpdir(), 'drivegram_stream.m3u');
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'drivegram-m3u-'));
+      const tempM3u = path.join(tempDir, `stream_${crypto.randomUUID()}.m3u`);
       fs.writeFileSync(tempM3u, `#EXTM3U\n#EXTINF:-1,${safeTitle}\n${url}\n`, 'utf-8');
       spawn('explorer.exe', [tempM3u], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      const cleanupTimer = setTimeout(() => {
+        try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {}
+      }, 60_000);
+      cleanupTimer.unref?.();
       return res.json({ success: true, player: 'default' });
     }
   }
