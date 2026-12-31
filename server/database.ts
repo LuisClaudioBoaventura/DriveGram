@@ -79,6 +79,18 @@ import {
   type TelegramCaptionFileInput,
 } from './db/folderHelpers.js';
 import {
+  syncCoursesWithFolders,
+  syncBooksWithFolders,
+  syncComicsWithFolders,
+  syncVideosWithFolders,
+  syncPersonalVideosWithFolders,
+  syncRecipesWithFolders,
+  syncSeriesWithFolders,
+  syncAudioShowsWithFolders,
+  syncAdultVideosWithFolders,
+  syncAllLibraries,
+} from './db/librarySync.js';
+import {
   addCategoryToList,
   renameCategoryInList,
   removeCategoryFromList,
@@ -733,816 +745,52 @@ class Database {
 
   // ---------------- AUTO-SYNC COURSES & SUBTITLES ----------------
   public syncCoursesWithFolderStructure() {
-    const courses = this.data.courses || [];
-    const folders = this.data.folders.filter(f => !f.isTrash);
-    const files = this.data.files.filter(f => !f.isTrash);
-
-    const videoFiles = files.filter(f => f.type === 'video');
-    const subtitleFiles = files.filter(f => f.type === 'subtitle');
-
-    for (let video of videoFiles) {
-      const folderSubtitles = subtitleFiles.filter(s => s.parentId === video.parentId);
-      if (folderSubtitles.length > 0) {
-        const videoBaseName = video.name.replace(/\.[^/.]+$/, "").toLowerCase();
-        const matchingSub = folderSubtitles.find(s => {
-          const subBaseName = s.name.replace(/\.[^/.]+$/, "").toLowerCase();
-          return subBaseName === videoBaseName || subBaseName.startsWith(videoBaseName) || folderSubtitles.length === 1;
-        });
-
-        if (matchingSub) {
-          const subUrl = `/api/stream/${matchingSub.id}`;
-          const existingSubs = video.subtitles || [];
-          if (!existingSubs.some(s => s.fileId === matchingSub.id || s.url === subUrl)) {
-            video.subtitles = [
-              ...existingSubs,
-              {
-                id: 'sub-' + matchingSub.id,
-                label: matchingSub.name.replace(/\.[^/.]+$/, ""),
-                srclang: 'pt',
-                fileId: matchingSub.id,
-                url: subUrl
-              }
-            ];
-          }
-        }
-      }
-    }
-
-    for (let course of courses) {
-      if (!course.folderId) continue;
-      const beforeSnapshot = JSON.stringify(course);
-      
-      const rootFolder = folders.find(f => f.id === course.folderId);
-      if (!rootFolder) continue;
-
-      const existingModules = course.modules || [];
-
-      // 1. First, make sure every module in course.modules has a corresponding subfolder in this.data.folders
-      for (const mod of existingModules) {
-        let matchingFolder = folders.find(f => f.id === mod.id || (f.parentId === course.folderId && f.name === mod.title && !f.isTrash));
-        if (!matchingFolder) {
-          // Auto-create the subfolder in origin folder!
-          const newSubfolder: FolderItem = {
-            id: mod.id.startsWith('folder-') ? mod.id : `folder-${mod.id}`,
-            name: mod.title,
-            parentId: course.folderId,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-            color: '#6366f1'
-          };
-          this.data.folders.push(newSubfolder);
-          folders.push(newSubfolder);
-          mod.id = newSubfolder.id;
-        } else {
-          // Synchronize folder id
-          mod.id = matchingFolder.id;
-          // Synchronize folder title if changed
-          if (matchingFolder.name !== mod.title) {
-            matchingFolder.name = mod.title;
-            matchingFolder.updatedAt = new Date().toISOString();
-          }
-        }
-      }
-
-      // 2. Fetch all subfolders (now including any newly created module subfolders)
-      // Sort alphabetically (natural order) so module names like "001 - Intro", "002 - ..." are ordered correctly
-      const subfolders = folders
-        .filter(f => f.parentId === course.folderId && !f.isTrash)
-        .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-
-      if (subfolders.length > 0) {
-        const updatedModules: CourseModule[] = subfolders.map((sub, idx) => {
-          const existingMod = existingModules.find(m => m.id === sub.id || m.title === sub.name);
-          // Sort videos inside each module by name (natural order) for consistent lesson ordering
-          const subVideos = files
-            .filter(f => f.parentId === sub.id && f.type === 'video')
-            .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-
-          // Keep existing lessons that were manually attached or video files
-          const existingLessons = existingMod?.lessons || [];
-
-          const lessons: Lesson[] = subVideos.map((video, vIdx) => {
-            const existingLesson = existingLessons.find(l => l.fileId === video.id || l.title === video.name.replace(/\.[^/.]+$/, ""));
-            const mergedSubtitles = video.subtitles && video.subtitles.length > 0 
-              ? video.subtitles 
-              : (existingLesson?.subtitles || []);
-
-            return {
-              id: existingLesson?.id || 'lesson-' + sub.id + '-' + video.id,
-              title: video.name.replace(/\.[^/.]+$/, ""),
-              duration: existingLesson?.duration || '15:00',
-              durationSeconds: existingLesson?.durationSeconds || 900,
-              videoUrl: existingLesson?.videoUrl,
-              embedUrl: existingLesson?.embedUrl,
-              fileId: video.id,
-              order: vIdx + 1,
-              isCompleted: existingLesson?.isCompleted || false,
-              lastPositionSeconds: existingLesson?.lastPositionSeconds || 0,
-              timestamps: existingLesson?.timestamps || video.timestamps || [],
-              subtitles: mergedSubtitles,
-              notes: existingLesson?.notes,
-              materials: existingLesson?.materials
-            };
-          });
-
-          // Also preserve any placeholder / YouTube lessons added to this module that don't have fileId yet
-          for (const l of existingLessons) {
-            if (!l.fileId && !lessons.some(x => x.id === l.id)) {
-              lessons.push(l);
-            }
-          }
-
-          return {
-            id: sub.id,
-            title: sub.name,
-            order: idx + 1, // derived from the sorted subfolders array — always reflects correct name-based order
-            lessons
-          };
-        });
-
-        course.modules = updatedModules;
-      } else {
-        // Sort videos by name (natural order) for consistent lesson ordering
-        const rootVideos = files
-          .filter(f => f.parentId === course.folderId && f.type === 'video')
-          .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-
-        if (existingModules.length > 0) {
-          const updatedModules = existingModules.map((mod, mIdx) => {
-            const existingLessons = mod.lessons || [];
-            const lessons = [...existingLessons];
-
-            if (mIdx === 0 && rootVideos.length > 0) {
-              for (const video of rootVideos) {
-                const existingLesson = lessons.find(l => l.fileId === video.id || l.title === video.name.replace(/\.[^/.]+$/, ""));
-                if (existingLesson) {
-                  existingLesson.fileId = video.id;
-                  if (video.subtitles) existingLesson.subtitles = video.subtitles;
-                  if (video.timestamps) existingLesson.timestamps = video.timestamps;
-                } else {
-                  lessons.push({
-                    id: 'lesson-' + course.folderId + '-' + video.id,
-                    title: video.name.replace(/\.[^/.]+$/, ""),
-                    duration: '15:00',
-                    durationSeconds: 900,
-                    fileId: video.id,
-                    order: lessons.length + 1,
-                    isCompleted: false,
-                    lastPositionSeconds: 0,
-                    timestamps: video.timestamps || [],
-                    subtitles: video.subtitles || []
-                  });
-                }
-              }
-            }
-
-            return {
-              ...mod,
-              lessons
-            };
-          });
-
-          course.modules = updatedModules;
-        } else {
-          const lessons: Lesson[] = rootVideos.map((video, vIdx) => ({
-            id: 'lesson-' + course.folderId + '-' + video.id,
-            title: video.name.replace(/\.[^/.]+$/, ""),
-            duration: '15:00',
-            durationSeconds: 900,
-            fileId: video.id,
-            order: vIdx + 1,
-            isCompleted: false,
-            lastPositionSeconds: 0,
-            timestamps: video.timestamps || [],
-            subtitles: video.subtitles || []
-          }));
-
-          course.modules = [
-            {
-              id: 'mod-' + course.folderId,
-              title: rootFolder.name,
-              order: 1,
-              lessons
-            }
-          ];
-        }
-      }
-
-      if (JSON.stringify(course) !== beforeSnapshot) {
-        course.updatedAt = new Date().toISOString();
-      }
-    }
+    syncCoursesWithFolders(this.data);
   }
 
   // ---------------- AUTO-SYNC BOOKS & AUDIOBOOKS ----------------
   public syncBooksWithFolderStructure() {
-    if (!this.data.books) this.data.books = [];
-    const books = this.data.books;
-    const files = this.data.files.filter(f => !f.isTrash);
-
-    const audioExts = ['mp3', 'm4a', 'flac', 'wav', 'ogg', 'aac', 'opus', 'wma', 'm4b'];
-    const ebookExts = ['epub', 'pdf', 'mobi', 'azw', 'azw3'];
-
-    for (let book of books) {
-      if (!book.folderId) continue;
-      const beforeSnapshot = JSON.stringify(book);
-      
-      const subFolders = (this.data.folders || []).filter(f => !f.isTrash && f.parentId === book.folderId);
-      const validFolderIds = new Set([book.folderId, ...subFolders.map(sf => sf.id)]);
-
-      const bookAudioFiles = files.filter(f => 
-        f.parentId && validFolderIds.has(f.parentId) && 
-        (f.type === 'audio' || audioExts.includes((f.extension || '').toLowerCase()) || f.mimeType?.startsWith('audio/'))
-      );
-      const bookPdfFiles = files.filter(f => 
-        f.parentId && validFolderIds.has(f.parentId) && (
-          f.type === 'pdf' || 
-          f.type === 'ebook' || 
-          ebookExts.includes((f.extension || '').toLowerCase()) || 
-          /\.(epub|pdf|mobi|azw3?)$/i.test(f.name || '')
-        )
-      );
-      
-      const existingChapters = book.chapters || [];
-
-      if (bookAudioFiles.length > 0) {
-        if (bookAudioFiles.length > 1) {
-          bookAudioFiles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-        }
-        book.chapters = bookAudioFiles.map((audio, idx) => {
-          const cleanName = audio.name.replace(/\.[^/.]+$/, "");
-          const existing = existingChapters.find(c => 
-            c.fileId === audio.id || 
-            (c.title && c.title.toLowerCase() === cleanName.toLowerCase()) ||
-            c.order === (idx + 1)
-          );
-          const chapterDuration = getOrEstimateAudioDurationString(audio, existing?.duration);
-          return {
-            id: existing?.id || 'chap-' + book.id + '-' + audio.id,
-            title: existing?.title || cleanName,
-            duration: chapterDuration,
-            fileId: audio.id,
-            order: idx + 1,
-            isCompleted: existing?.isCompleted || false,
-            lastPositionSeconds: existing?.lastPositionSeconds || 0,
-            timestamps: existing?.timestamps || audio.timestamps || [],
-            notes: existing?.notes
-          };
-        });
-
-        const totalSec = book.chapters.reduce((acc, c) => acc + parseDurationStringToSeconds(c.duration), 0);
-        if (totalSec > 0) {
-          book.totalDuration = formatTotalBookDuration(totalSec);
-        }
-        const totalBytes = bookAudioFiles.reduce((acc, f) => acc + (f.size || 0), 0) + bookPdfFiles.reduce((acc, f) => acc + (f.size || 0), 0);
-        if (totalBytes > 0 && (!book.fileSizeFormatted || book.fileSizeFormatted === '120 MB')) {
-          book.fileSizeFormatted = (totalBytes / (1024 * 1024)).toFixed(1) + ' MB';
-        }
-      } else if (book.chapters && book.chapters.length > 1) {
-        book.chapters.sort((a, b) => (a.title || '').localeCompare(b.title || '', undefined, { numeric: true, sensitivity: 'base' }))
-          .forEach((ch, idx) => { ch.order = idx + 1; });
-      }
-
-      if (bookPdfFiles.length > 0 && !book.ebookFileId) {
-        book.ebookFileId = bookPdfFiles[0].id;
-      }
-
-      // Determine format
-      if (book.chapters.length > 0 && book.ebookFileId) {
-        book.format = 'bundle';
-      } else if (book.chapters.length > 0) {
-        book.format = 'audiobook';
-      } else if (book.ebookFileId) {
-        book.format = 'ebook';
-      }
-
-      if (JSON.stringify(book) !== beforeSnapshot) {
-        book.updatedAt = new Date().toISOString();
-      }
-    }
+    syncBooksWithFolders(this.data);
   }
 
   // ---------------- AUTO-SYNC COMICS & MANGAS ----------------
   public syncComicsWithFolderStructure() {
-    if (!this.data.comics) this.data.comics = [];
-    const comics = this.data.comics;
-    const files = this.data.files.filter(f => !f.isTrash);
-    const folders = this.data.folders.filter(f => !f.isTrash);
-
-    for (let comic of comics) {
-      if (!comic.folderId) continue;
-      const beforeSnapshot = JSON.stringify(comic);
-
-      const subFolders = folders.filter(f => f.parentId === comic.folderId);
-      const subFolderIds = new Set(subFolders.map(sf => sf.id));
-
-      const comicFiles = files.filter(f => 
-        (f.parentId === comic.folderId || subFolderIds.has(f.parentId || '')) &&
-        (f.type === 'comic' || f.type === 'ebook' || ['cbr', 'cbz', 'pdf', 'zip', 'epub'].includes(f.extension.toLowerCase()) || /\.(cbr|cbz|pdf|epub)$/i.test(f.name))
-      );
-
-      // Natural sort for issues
-      comicFiles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-
-      const existingIssues = comic.issues || [];
-
-      if (comicFiles.length > 0) {
-        comic.issues = comicFiles.map((file, idx) => {
-          const existing = existingIssues.find(i => i.fileId === file.id || i.title === file.name.replace(/\.[^/.]+$/, ""));
-          return {
-            id: existing?.id || 'issue-' + comic.id + '-' + file.id,
-            title: existing?.title || file.name.replace(/\.[^/.]+$/, ""),
-            issueNumber: existing?.issueNumber || (idx + 1),
-            fileId: file.id,
-            order: idx + 1,
-            isCompleted: existing?.isCompleted || false,
-            currentPage: existing?.currentPage || 0,
-            lastReadAt: existing?.lastReadAt
-          };
-        });
-      }
-
-      if (JSON.stringify(comic) !== beforeSnapshot) {
-        comic.updatedAt = new Date().toISOString();
-      }
-    }
+    syncComicsWithFolders(this.data);
   }
 
   // ---------------- AUTO-SYNC VIDEOS & FILMES ----------------
   public syncVideosWithFolderStructure() {
-    if (!this.data.videos) this.data.videos = [];
-    const videos = this.data.videos;
-    const files = this.data.files.filter(f => !f.isTrash);
-
-    for (let video of videos) {
-      let changed = false;
-      if (video.fileId) {
-        const file = files.find(f => f.id === video.fileId);
-        if (file) {
-          if (!video.title) {
-            video.title = file.name.replace(/\.[^/.]+$/, "");
-            changed = true;
-          }
-          if (file.timestamps && file.timestamps.length > 0 && (!video.timestamps || video.timestamps.length === 0)) {
-            video.timestamps = file.timestamps;
-            changed = true;
-          }
-          if (file.subtitles && file.subtitles.length > 0 && (!video.subtitles || video.subtitles.length === 0)) {
-            video.subtitles = file.subtitles;
-            changed = true;
-          }
-        }
-      } else if (video.folderId) {
-        const videoFiles = files.filter(f => f.parentId === video.folderId && f.type === 'video');
-        if (videoFiles.length > 0) {
-          const primary = videoFiles[0];
-          video.fileId = primary.id;
-          if (primary.timestamps) video.timestamps = primary.timestamps;
-          if (primary.subtitles) video.subtitles = primary.subtitles;
-          changed = true;
-        }
-      }
-      if (changed) {
-        video.updatedAt = new Date().toISOString();
-      }
-    }
+    syncVideosWithFolders(this.data);
   }
 
   // ---------------- AUTO-SYNC VÍDEOS & MÍDIAS PESSOAIS ----------------
   public syncPersonalVideosWithFolderStructure() {
-    if (!this.data.personalVideos) this.data.personalVideos = [];
-    const videos = this.data.personalVideos;
-    const files = this.data.files.filter(f => !f.isTrash);
-    const imageExts = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif', 'heic', 'heif']);
-    const videoExts = new Set(['mp4', 'mkv', 'webm', 'mov', 'avi', 'm4v', 'ts', 'flv', 'wmv']);
-    const isImageFile = (f: DriveItem) =>
-      f.type === 'image' ||
-      (f.mimeType?.toLowerCase().startsWith('image/') ?? false) ||
-      imageExts.has((f.extension || '').toLowerCase());
-    const isVideoFile = (f: DriveItem) =>
-      f.type === 'video' ||
-      (f.mimeType?.toLowerCase().startsWith('video/') ?? false) ||
-      videoExts.has((f.extension || '').toLowerCase());
-
-    for (const video of videos) {
-      const beforeSnapshot = JSON.stringify(video);
-      if (video.coverImage && /^\/api\/files\/([^/]+)\/stream$/.test(video.coverImage)) {
-        video.coverImage = video.coverImage.replace(/^\/api\/files\/([^/]+)\/stream$/, '/api/stream/$1');
-      }
-
-      if (video.fileId) {
-        const file = files.find(f => f.id === video.fileId);
-        if (file) {
-          if (!video.title) video.title = file.name.replace(/\.[^/.]+$/, "");
-          const isPhoto = isImageFile(file);
-          if (!video.mediaType) {
-            video.mediaType = isPhoto ? 'photo' : 'video';
-          }
-          if (isPhoto && (!video.coverImage || video.coverImage.includes('photo-1518709268805-4e9042af9f23'))) {
-            video.coverImage = `/api/stream/${file.id}`;
-          }
-          if (file.timestamps && file.timestamps.length > 0 && (!video.timestamps || video.timestamps.length === 0)) {
-            video.timestamps = file.timestamps;
-          }
-          if (file.subtitles && file.subtitles.length > 0 && (!video.subtitles || video.subtitles.length === 0)) {
-            video.subtitles = file.subtitles;
-          }
-        }
-      } else if (video.folderId) {
-        const folderFiles = files.filter(f => f.parentId === video.folderId);
-        const videoFiles = folderFiles.filter(isVideoFile);
-        const imageFiles = folderFiles.filter(isImageFile);
-        if (videoFiles.length > 0) {
-          const primary = videoFiles[0];
-          video.fileId = primary.id;
-          video.mediaType = 'video';
-          if (primary.timestamps) video.timestamps = primary.timestamps;
-          if (primary.subtitles) video.subtitles = primary.subtitles;
-        } else if (imageFiles.length > 0) {
-          const primary = imageFiles[0];
-          video.fileId = primary.id;
-          video.mediaType = 'photo';
-          if (!video.coverImage || video.coverImage.includes('photo-1518709268805-4e9042af9f23')) {
-            video.coverImage = `/api/stream/${primary.id}`;
-          }
-        }
-      }
-      if (JSON.stringify(video) !== beforeSnapshot) {
-        video.updatedAt = new Date().toISOString();
-      }
-    }
+    syncPersonalVideosWithFolders(this.data);
   }
 
   // ---------------- AUTO-SYNC RECEITAS & CULINÁRIA ----------------
   public syncRecipesWithFolderStructure() {
-    if (!this.data.recipes) this.data.recipes = [];
-    const recipes = this.data.recipes;
-    const files = this.data.files.filter(f => !f.isTrash);
-
-    for (const recipe of recipes) {
-      let changed = false;
-      if (recipe.fileId) {
-        const file = files.find(f => f.id === recipe.fileId);
-        if (file) {
-          if (!recipe.title) {
-            recipe.title = file.name.replace(/\.[^/.]+$/, "");
-            changed = true;
-          }
-          if (file.timestamps && file.timestamps.length > 0 && (!recipe.timestamps || recipe.timestamps.length === 0)) {
-            recipe.timestamps = file.timestamps;
-            changed = true;
-          }
-          if (file.subtitles && file.subtitles.length > 0 && (!recipe.subtitles || recipe.subtitles.length === 0)) {
-            recipe.subtitles = file.subtitles;
-            changed = true;
-          }
-        }
-      } else if (recipe.folderId && !recipe.embedUrl && !recipe.videoUrl) {
-        const videoFiles = files.filter(f => f.parentId === recipe.folderId && f.type === 'video');
-        if (videoFiles.length > 0) {
-          const primary = videoFiles[0];
-          recipe.fileId = primary.id;
-          if (primary.timestamps) recipe.timestamps = primary.timestamps;
-          if (primary.subtitles) recipe.subtitles = primary.subtitles;
-          changed = true;
-        }
-      }
-      if (changed) {
-        recipe.updatedAt = new Date().toISOString();
-      }
-    }
+    syncRecipesWithFolders(this.data);
   }
 
   // ---------------- AUTO-SYNC SÉRIES & TV SHOWS ----------------
   public syncSeriesWithFolderStructure() {
-    if (!this.data.series) this.data.series = [];
-    const seriesList = this.data.series;
-    const files = this.data.files.filter(f => !f.isTrash);
-    const folders = this.data.folders.filter(f => !f.isTrash);
-
-    for (let series of seriesList) {
-      if (!series.folderId) continue;
-      const beforeSnapshot = JSON.stringify(series);
-
-      const subFolders = folders.filter(f => f.parentId === series.folderId);
-      subFolders.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-
-      const existingSeasons = series.seasons || [];
-
-      if (subFolders.length > 0) {
-        // Multi-season from subfolders
-        series.seasons = subFolders.map((sub, sIdx) => {
-          const seasonFiles = files.filter(f => f.parentId === sub.id && f.type === 'video');
-          seasonFiles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-
-          const existingSeason = existingSeasons.find(s => s.id === sub.id || s.title === sub.name);
-          const existingEpisodes = existingSeason?.episodes || [];
-
-          const episodes: SeriesEpisode[] = seasonFiles.map((file, eIdx) => {
-            const existingEp = existingEpisodes.find(e => e.fileId === file.id || e.title === file.name.replace(/\.[^/.]+$/, ""));
-            return {
-              id: existingEp?.id || 'ep-' + series.id + '-' + sub.id + '-' + file.id,
-              title: existingEp?.title || file.name.replace(/\.[^/.]+$/, ""),
-              episodeNumber: existingEp?.episodeNumber || (eIdx + 1),
-              seasonNumber: sIdx + 1,
-              duration: existingEp?.duration || '24:00',
-              durationSeconds: existingEp?.durationSeconds || 1440,
-              videoUrl: existingEp?.videoUrl,
-              embedUrl: existingEp?.embedUrl,
-              fileId: file.id,
-              isCompleted: existingEp?.isCompleted || false,
-              lastPositionSeconds: existingEp?.lastPositionSeconds || 0,
-              description: existingEp?.description,
-              timestamps: existingEp?.timestamps || file.timestamps || [],
-              subtitles: existingEp?.subtitles || file.subtitles || []
-            };
-          });
-
-          // Preserve remote / YouTube episodes that do not have fileId yet
-          for (const ep of existingEpisodes) {
-            if (!ep.fileId && !episodes.some(x => x.id === ep.id)) {
-              episodes.push(ep);
-            }
-          }
-
-          return {
-            id: existingSeason?.id || sub.id,
-            title: existingSeason?.title || sub.name,
-            seasonNumber: sIdx + 1,
-            episodes
-          };
-        });
-      } else {
-        // Single season directly inside folder
-        const rootVideos = files.filter(f => f.parentId === series.folderId && f.type === 'video');
-        rootVideos.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-
-        const existingSeason = existingSeasons[0];
-        const existingEpisodes = existingSeason?.episodes || [];
-
-        const episodes: SeriesEpisode[] = rootVideos.map((file, eIdx) => {
-          const existingEp = existingEpisodes.find(e => e.fileId === file.id || e.title === file.name.replace(/\.[^/.]+$/, ""));
-          return {
-            id: existingEp?.id || 'ep-' + series.id + '-' + file.id,
-            title: existingEp?.title || file.name.replace(/\.[^/.]+$/, ""),
-            episodeNumber: existingEp?.episodeNumber || (eIdx + 1),
-            seasonNumber: 1,
-            duration: existingEp?.duration || '24:00',
-            durationSeconds: existingEp?.durationSeconds || 1440,
-            videoUrl: existingEp?.videoUrl,
-            embedUrl: existingEp?.embedUrl,
-            fileId: file.id,
-            isCompleted: existingEp?.isCompleted || false,
-            lastPositionSeconds: existingEp?.lastPositionSeconds || 0,
-            description: existingEp?.description,
-            timestamps: existingEp?.timestamps || file.timestamps || [],
-            subtitles: existingEp?.subtitles || file.subtitles || []
-          };
-        });
-
-        // Preserve remote / YouTube episodes that do not have fileId yet
-        for (const ep of existingEpisodes) {
-          if (!ep.fileId && !episodes.some(x => x.id === ep.id)) {
-            episodes.push(ep);
-          }
-        }
-
-        series.seasons = [
-          {
-            id: existingSeason?.id || 'season-1-' + series.id,
-            title: existingSeason?.title || 'Temporada 1',
-            seasonNumber: 1,
-            episodes
-          }
-        ];
-      }
-
-      if (JSON.stringify(series) !== beforeSnapshot) {
-        series.updatedAt = new Date().toISOString();
-      }
-    }
+    syncSeriesWithFolders(this.data);
   }
 
   // ---------------- AUTO-SYNC MÚSICAS & PODCASTS ----------------
   public syncAudioShowsWithFolderStructure() {
-    if (!this.data.audioShows) this.data.audioShows = [];
-    const audioShows = this.data.audioShows;
-    const files = this.data.files.filter(f => !f.isTrash);
-
-    for (let show of audioShows) {
-      if (!show.folderId) continue;
-      const beforeSnapshot = JSON.stringify(show);
-
-      // Only match files directly inside this show's dedicated folder
-      const audioFiles = files.filter(f => 
-        f.parentId === show.folderId &&
-        (f.type === 'audio' || ['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac'].includes((f.extension || '').toLowerCase()))
-      );
-
-      audioFiles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-
-      const existingTracks = show.tracks || [];
-      const updatedTracks = [...existingTracks];
-
-      const isRssPodcast = show.showType === 'podcast' || !!show.feedUrl;
-
-      // Match downloaded audio files to existing tracks
-      for (const file of audioFiles) {
-        const cleanFileName = file.name.replace(/\.[^/.]+$/, '').toLowerCase().trim();
-        
-        let track = updatedTracks.find(t => t.fileId === file.id);
-        if (!track) {
-          track = updatedTracks.find(t => {
-            const cleanTrackTitle = (t.title || '').toLowerCase().trim();
-            return cleanTrackTitle === cleanFileName || cleanTrackTitle.includes(cleanFileName) || cleanFileName.includes(cleanTrackTitle);
-          });
-        }
-
-        if (track) {
-          track.fileId = file.id;
-          if ((!track.timestamps || track.timestamps.length === 0) && file.timestamps && file.timestamps.length > 0) {
-            track.timestamps = file.timestamps;
-          }
-        } else if (!isRssPodcast) {
-          // Only add new local files for music albums / manual playlists, NEVER for RSS podcasts
-          updatedTracks.push({
-            id: 'track-' + show.id + '-' + file.id,
-            title: file.name.replace(/\.[^/.]+$/, ''),
-            artist: show.artist || show.host || 'Artista',
-            album: show.title,
-            duration: '03:45',
-            durationSeconds: 225,
-            fileId: file.id,
-            order: updatedTracks.length + 1,
-            trackNumber: updatedTracks.length + 1,
-            isCompleted: false,
-            lastPositionSeconds: 0,
-            timestamps: file.timestamps || []
-          });
-        }
-      }
-
-      show.tracks = updatedTracks;
-      if (JSON.stringify(show) !== beforeSnapshot) {
-        show.updatedAt = new Date().toISOString();
-      }
-    }
+    syncAudioShowsWithFolders(this.data);
   }
 
   // ---------------- AUTO-SYNC CONTEÚDO ADULTO ----------------
   public syncAdultVideosWithFolderStructure() {
-    if (!this.data.adultVideos) this.data.adultVideos = [];
-    const files = this.data.files.filter(f => !f.isTrash);
-    const folders = this.data.folders.filter(f => !f.isTrash);
-    const activeFileIds = new Set(files.map(f => f.id));
-    const activeFolderIds = new Set(folders.map(f => f.id));
-
-    // 1. Remove adultVideos whose associated file or folder was deleted / sent to trash
-    this.data.adultVideos = this.data.adultVideos.filter(vid => {
-      if (vid.fileId) {
-        return activeFileIds.has(vid.fileId);
-      }
-      if (vid.folderId) {
-        return activeFolderIds.has(vid.folderId);
-      }
-      return true;
-    });
-
-    // 2. Identify all distinct active source folders registered in Red Locker
-    const registeredFolderIds = new Set<string>();
-    for (const vid of this.data.adultVideos) {
-      if (vid.folderId && activeFolderIds.has(vid.folderId)) {
-        registeredFolderIds.add(vid.folderId);
-      }
-    }
-
-    // 3. For each registered folder, ensure all video files are imported and mapped
-    for (const folderId of registeredFolderIds) {
-      const folder = folders.find(f => f.id === folderId);
-      if (!folder) continue;
-
-      // Collect all recursive subfolders of folderId
-      const subFolderIds = new Set<string>();
-      const queue = [folderId];
-      while (queue.length > 0) {
-        const currentId = queue.shift()!;
-        const children = folders.filter(f => f.parentId === currentId);
-        for (const child of children) {
-          subFolderIds.add(child.id);
-          queue.push(child.id);
-        }
-      }
-
-      // Find all non-trash video files inside folder and subfolders
-      const videoFiles = files.filter(f => 
-        (f.parentId === folderId || subFolderIds.has(f.parentId || '')) &&
-        (f.type === 'video' || ['mp4', 'mkv', 'webm', 'mov', 'avi', 'm4v', 'ts', 'flv', 'wmv'].includes(f.extension?.toLowerCase() || ''))
-      );
-
-      videoFiles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-
-      const defaultGenericCover = 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=800&auto=format&fit=crop&q=60';
-
-      // Find a template AdultVideo from the same folder for folder-level metadata (category, studio)
-      const templateVideo = this.data.adultVideos.find(v => 
-        v.folderId === folderId || subFolderIds.has(v.folderId || '')
-      );
-
-      const defaultCategory = templateVideo?.category || 'Longas-Metragens';
-      const defaultStudio = templateVideo?.studio;
-
-      // Clean up any zombie entries without fileId if videoFiles exist
-      if (videoFiles.length > 0) {
-        const unlinkedEntries = this.data.adultVideos.filter(v => 
-          (v.folderId === folderId || subFolderIds.has(v.folderId || '')) && (!v.fileId || !activeFileIds.has(v.fileId))
-        );
-
-        for (const unlinked of unlinkedEntries) {
-          const unassignedFile = videoFiles.find(vf => !this.data.adultVideos.some(av => av.fileId === vf.id));
-          if (unassignedFile) {
-            unlinked.fileId = unassignedFile.id;
-            unlinked.folderId = unassignedFile.parentId || folderId;
-            unlinked.updatedAt = new Date().toISOString();
-          } else {
-            // Remove orphan duplicate entry
-            this.data.adultVideos = this.data.adultVideos.filter(v => v.id !== unlinked.id);
-          }
-        }
-      }
-
-      for (let i = 0; i < videoFiles.length; i++) {
-        const file = videoFiles[i];
-        const existingVid = this.data.adultVideos.find(v => v.fileId === file.id);
-
-        if (existingVid) {
-          // Keep folderId synced if file was moved within subfolders
-          if (file.parentId && existingVid.folderId !== file.parentId) {
-            existingVid.folderId = file.parentId;
-            existingVid.updatedAt = new Date().toISOString();
-          }
-        } else {
-          // Automatically add newly detected video file to Red Locker with clean individual title and generic cover
-          const cleanFileName = file.name.replace(/\.[^/.]+$/, "").replace(/^[🔞🔥🎬\s]+/, '').trim();
-          const newVid: AdultVideo = {
-            id: 'adult-vid-' + Date.now() + '-' + i + '-' + Math.random().toString(36).substring(2, 7),
-            title: cleanFileName,
-            description: folder.description || '',
-            coverImage: defaultGenericCover,
-            category: defaultCategory,
-            studio: defaultStudio,
-            performers: undefined,
-            aka: undefined,
-            year: templateVideo?.year || new Date().getFullYear(),
-            folderId: file.parentId || folderId,
-            fileId: file.id,
-            tags: [],
-            isFavorite: false,
-            lastPositionSeconds: 0,
-            isCompleted: false,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString()
-          };
-          this.data.adultVideos.push(newVid);
-        }
-      }
-    }
-
-    // 4. Deduplicate any adultVideos that share the exact same fileId
-    const seenFileIds = new Set<string>();
-    const deduplicatedVideos: AdultVideo[] = [];
-    for (const vid of this.data.adultVideos) {
-      if (vid.fileId) {
-        if (seenFileIds.has(vid.fileId)) {
-          const existingIdx = deduplicatedVideos.findIndex(v => v.fileId === vid.fileId);
-          if (existingIdx >= 0) {
-            const existing = deduplicatedVideos[existingIdx];
-            // Prefer the entry with custom title (not raw filename), custom cover (not unsplash), or with performers
-            const existingIsGeneric = (existing.coverImage?.includes('unsplash') || /^index-v\d+/i.test(existing.title) || !existing.performers);
-            const currentIsGeneric = (vid.coverImage?.includes('unsplash') || /^index-v\d+/i.test(vid.title) || !vid.performers);
-            if (existingIsGeneric && !currentIsGeneric) {
-              deduplicatedVideos[existingIdx] = vid;
-            }
-          }
-          continue;
-        }
-        seenFileIds.add(vid.fileId);
-      }
-      deduplicatedVideos.push(vid);
-    }
-    this.data.adultVideos = deduplicatedVideos;
+    syncAdultVideosWithFolders(this.data);
   }
 
   // ---------------- AUTO-SYNC ALL LIBRARIES ----------------
   public syncAllLibrariesWithFolderStructure() {
-    this.syncCoursesWithFolderStructure();
-    this.syncBooksWithFolderStructure();
-    this.syncComicsWithFolderStructure();
-    this.syncVideosWithFolderStructure();
-    this.syncPersonalVideosWithFolderStructure();
-    this.syncRecipesWithFolderStructure();
-    this.syncSeriesWithFolderStructure();
-    this.syncAudioShowsWithFolderStructure();
-    this.syncAdultVideosWithFolderStructure();
+    syncAllLibraries(this.data);
   }
 
   // ---------------- FOLDERS CRUD ----------------
@@ -5147,15 +4395,7 @@ class Database {
 
   // Cloud Sync Manifest export / import
   public exportManifest(): DriveGramSyncManifest {
-    this.syncCoursesWithFolderStructure();
-    this.syncBooksWithFolderStructure();
-    this.syncComicsWithFolderStructure();
-    this.syncVideosWithFolderStructure();
-    this.syncPersonalVideosWithFolderStructure();
-    this.syncRecipesWithFolderStructure();
-    this.syncSeriesWithFolderStructure();
-    this.syncAudioShowsWithFolderStructure();
-    this.syncAdultVideosWithFolderStructure();
+    this.syncAllLibrariesWithFolderStructure();
     return {
       version: '1.0.0',
       exportedAt: new Date().toISOString(),
@@ -5206,15 +4446,7 @@ class Database {
     if (manifest.adultVideos) this.data.adultVideos = manifest.adultVideos;
     if (manifest.adultPerformers) this.data.adultPerformers = manifest.adultPerformers;
     if (manifest.adultVaultSettings) this.data.adultVaultSettings = manifest.adultVaultSettings;
-    this.syncCoursesWithFolderStructure();
-    this.syncBooksWithFolderStructure();
-    this.syncComicsWithFolderStructure();
-    this.syncVideosWithFolderStructure();
-    this.syncPersonalVideosWithFolderStructure();
-    this.syncRecipesWithFolderStructure();
-    this.syncSeriesWithFolderStructure();
-    this.syncAudioShowsWithFolderStructure();
-    this.syncAdultVideosWithFolderStructure();
+    this.syncAllLibrariesWithFolderStructure();
     this.data.settings.lastSyncDate = new Date().toISOString();
     this.save(this.data, false);
     return true;
