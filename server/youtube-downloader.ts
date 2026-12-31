@@ -204,7 +204,7 @@ function isUsableFormat(f: Misc.Format | null | undefined): f is Misc.Format {
   );
 }
 
-function isAllowedYouTubeMediaUrl(rawUrl: string): boolean {
+export function isAllowedYouTubeMediaUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;

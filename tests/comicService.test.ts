@@ -81,4 +81,19 @@ describe('server/comicService', () => {
     comicService.clearCache();
     assert.deepEqual(comicService.getCacheStats(), { comicCount: 0, cachedBytes: 0 });
   });
+
+  it('reads traversal-named CBZ entries in memory without writing outside target dir', async () => {
+    const evilCbzPath = path.join(tmpDir, 'traversal.cbz');
+    const escapedPath = path.resolve(tmpDir, '..', 'dg-comic-should-not-exist.jpg');
+    const zip = new JSZip();
+    zip.file('../../dg-comic-should-not-exist.jpg', Buffer.from('FAKE-JPG'));
+    fs.writeFileSync(evilCbzPath, await zip.generateAsync({ type: 'nodebuffer' }));
+
+    const manifest = await comicService.getManifest('comic-traversal', evilCbzPath, 'traversal.cbz');
+    assert.equal(manifest.totalPages, 1);
+    const page = await comicService.getPage('comic-traversal', evilCbzPath, 'traversal.cbz', 0);
+    assert.equal(page.buffer.toString('utf8'), 'FAKE-JPG');
+    assert.equal(fs.existsSync(escapedPath), false, 'Zip entry must never be written to disk');
+    comicService.clearCache();
+  });
 });

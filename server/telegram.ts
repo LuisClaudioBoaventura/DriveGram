@@ -1,13 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import zlib from 'zlib';
-import { promisify } from 'util';
 import { fileURLToPath } from 'url';
-
-const gzipAsync = promisify(zlib.gzip);
-const gunzipAsync = promisify(zlib.gunzip);
-const MAX_MANIFEST_UNCOMPRESSED_BYTES = 64 * 1024 * 1024; // 64 MB safety cap against gzip bombs
+import { compressManifest, decompressManifest } from './utils/manifestGzip.js';
 import { TelegramClient, Api } from 'telegram';
 import { LAYER } from 'telegram/tl/AllTLObjects.js';
 import { NewMessage } from 'telegram/events/index.js';
@@ -1209,10 +1204,7 @@ class TelegramService {
         return null;
       }
       const rawBuf = await fs.promises.readFile(tempPath);
-      const isGzip = rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b;
-      const jsonBuf = isGzip
-        ? await gunzipAsync(rawBuf, { maxOutputLength: MAX_MANIFEST_UNCOMPRESSED_BYTES })
-        : rawBuf;
+      const { buffer: jsonBuf, isGzip } = await decompressManifest(rawBuf);
       if (isGzip) {
         console.log(`[DriveGram Manifest Download] Manifesto descompactado: ${formatBytes(rawBuf.length)} → ${formatBytes(jsonBuf.length)}.`);
       } else {
@@ -1363,7 +1355,7 @@ class TelegramService {
 
       // Comprime o manifesto com gzip (tipicamente -75% a -85% no tamanho de upload/download)
       const manifestRawBuf = Buffer.from(manifestJson, 'utf-8');
-      const manifestGzBuf = await gzipAsync(manifestRawBuf, { level: 6 });
+      const manifestGzBuf = await compressManifest(manifestRawBuf, 6);
       const uploadSizeBytes = manifestGzBuf.length;
       const savingsPct = manifestSizeBytes > 0
         ? Math.round((1 - uploadSizeBytes / manifestSizeBytes) * 100)

@@ -66,7 +66,7 @@ function getMetadataForElement(el: HTMLMediaElement): BoundMediaMetadata {
   };
 }
 
-function safeArtworkUrlForAndroid(url: string | undefined): string {
+export function safeArtworkUrlForAndroid(url: string | undefined): string {
   if (!url || typeof url !== 'string') return '';
   if (
     url.startsWith('http://127.0.0.1:5000/') ||
