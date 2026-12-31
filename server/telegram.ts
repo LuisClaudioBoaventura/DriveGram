@@ -76,6 +76,8 @@ interface TelegramDocumentLike {
 
 interface TelegramPhotoSizeLike {
   type?: string;
+  size?: number;
+  sizes?: number[];
 }
 
 interface TelegramPhotoLike {
@@ -2572,13 +2574,6 @@ class TelegramService {
     if (!client || !this.authState.isConnected) return false;
 
     try {
-      if (end <= 0 && fileSize > 0) {
-        end = fileSize - 1;
-      } else if (end <= 0) {
-        end = start + (20 * 1024 * 1024); // Fallback generoso de 20MB para streams com range sem fim
-      }
-      const contentLength = (end - start) + 1;
-
       // ---- FileLocation Cache ----
       // On every HTTP Range request the browser sends, we used to call getMessages() which adds
       // ~200-500ms of Telegram MTProto RTT before we can start piping any bytes. The cache avoids
@@ -2587,13 +2582,20 @@ class TelegramService {
       const { Api } = await import('telegram');
       let fileLocation: Api.TypeInputFileLocation | null = null;
       let dcId: number | undefined = undefined;
+      let isPhotoLocation = false;
+      let hasExactSize = fileSize > 0;
+      const hasRangeHeader = Boolean(res.req?.headers?.range);
 
       const cached = this.getCachedFileLocation(messageId);
       if (cached) {
         fileLocation = cached.fileLocation as Api.TypeInputFileLocation;
         dcId = cached.dcId;
-        if (cached.fileSize > 0 && fileSize === 0) {
+        isPhotoLocation = fileLocation.className === 'InputPhotoFileLocation';
+        if (cached.fileSize > 0) {
           fileSize = cached.fileSize;
+          hasExactSize = true;
+        } else if (isPhotoLocation) {
+          hasExactSize = false;
         }
       } else {
         // Cache miss → fetch from Telegram and populate cache
@@ -2616,7 +2618,11 @@ class TelegramService {
             thumbSize: ''
           });
           dcId = doc.dcId;
-          if (fileSize === 0) fileSize = toJsNumber(doc.size);
+          const actualDocSize = toJsNumber(doc.size);
+          if (actualDocSize > 0) {
+            fileSize = actualDocSize;
+            hasExactSize = true;
+          }
         } else if (media?.photo || media?.className === 'MessageMediaPhoto') {
           const photo = (media.photo || media) as TelegramPhotoLike;
           const lastSize = (photo.sizes || []).at(-1);
@@ -2627,6 +2633,21 @@ class TelegramService {
             thumbSize: lastSize?.type || 's'
           });
           dcId = photo.dcId;
+          isPhotoLocation = true;
+          // Telegram re-encodes photos on upload, so prefer Telegram's real byte size over pre-upload DB size
+          const progressiveLast = Array.isArray(lastSize?.sizes) && lastSize.sizes.length > 0
+            ? lastSize.sizes[lastSize.sizes.length - 1]
+            : 0;
+          const actualPhotoSize = typeof lastSize?.size === 'number' && lastSize.size > 0
+            ? lastSize.size
+            : (typeof progressiveLast === 'number' && progressiveLast > 0 ? progressiveLast : 0);
+          if (actualPhotoSize > 0) {
+            fileSize = actualPhotoSize;
+            hasExactSize = true;
+          } else {
+            fileSize = 0;
+            hasExactSize = false;
+          }
         }
 
         if (!fileLocation) {
@@ -2641,6 +2662,17 @@ class TelegramService {
         });
       }
 
+      // Recompute bounds using the reconciled Telegram media size so Content-Length never overshoots EOF
+      if (fileSize > 0 && (!hasRangeHeader || end <= 0 || end >= fileSize)) {
+        end = fileSize - 1;
+      } else if (fileSize === 0 && end <= 0) {
+        end = start + (20 * 1024 * 1024);
+      }
+      if (start > end && fileSize > 0) {
+        start = Math.max(0, fileSize - 1);
+      }
+      const effectiveContentLength = Math.max(0, (end - start) + 1);
+
       // Telegram MTProto upload.getFile strictly requires offset to be divisible by limit (CHUNK_SIZE)
       // unless precise: true is used, and chunks must be powers of 2.
       // 512 KB chunks = fewer round-trips per video segment vs. the previous 128 KB.
@@ -2650,17 +2682,26 @@ class TelegramService {
 
       const sendHeadersIfNeeded = () => {
         if (!res.headersSent) {
-          res.writeHead(206, {
-            'Content-Range': `bytes ${start}-${end}/${fileSize || contentLength}`,
+          const commonHeaders: Record<string, string | number> = {
             'Accept-Ranges': 'bytes',
-            'Content-Length': contentLength,
             'Content-Type': mimeType || 'application/octet-stream',
             ...getCorsHeadersForOrigin(res.req?.headers?.origin, true),
             'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
             'Access-Control-Allow-Headers': 'Range, Content-Type, Authorization, X-Adult-Vault-Token',
             'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, Content-Type',
             'Cache-Control': 'no-cache'
-          });
+          };
+
+          if (isPhotoLocation && !hasRangeHeader) {
+            if (hasExactSize && fileSize > 0) {
+              commonHeaders['Content-Length'] = fileSize;
+            }
+            res.writeHead(200, commonHeaders);
+          } else {
+            commonHeaders['Content-Range'] = `bytes ${start}-${end}/${fileSize || effectiveContentLength}`;
+            commonHeaders['Content-Length'] = effectiveContentLength;
+            res.writeHead(206, commonHeaders);
+          }
         }
       };
 
@@ -2674,13 +2715,13 @@ class TelegramService {
         const uploadClient = client as unknown as TelegramUploadClientLike;
         const internalClient = client as unknown as TelegramClientInternals;
 
-        while (bytesSent < contentLength) {
+        while (bytesSent < effectiveContentLength) {
           if (res.destroyed || res.closed || res.writableEnded) break;
 
           // Pipeline Prefetch: dispara requisições antecipadas dos próximos chunks em paralelo
           for (let p = 1; p <= TelegramService.STREAM_PREFETCH_AHEAD; p++) {
             const nextOffset = currentOffset + (p * CHUNK_SIZE);
-            if (nextOffset < alignedStart + contentLength + (CHUNK_SIZE * 2)) {
+            if (nextOffset < alignedStart + effectiveContentLength + (CHUNK_SIZE * 2)) {
               const prefetchKey = this.getStreamChunkCacheKey(messageId, nextOffset);
               if (!this.streamChunkCache.has(prefetchKey) && !this.streamChunkCache.hasInFlight(prefetchKey)) {
                 this.fetchSingleStreamChunk(uploadClient, Api, fileLocation, messageId, nextOffset, sender, dcId).catch(() => {});
@@ -2751,7 +2792,7 @@ class TelegramService {
                       skipped = skipPrefix;
                     }
                   }
-                  const remaining = contentLength - bytesSent;
+                  const remaining = effectiveContentLength - bytesSent;
                   if (remaining <= 0) break;
                   const toSend = dataToSend.length > remaining ? dataToSend.subarray(0, remaining) : dataToSend;
                   sendHeadersIfNeeded();
@@ -2771,7 +2812,7 @@ class TelegramService {
                     });
                   }
 
-                  if (bytesSent >= contentLength) break;
+                  if (bytesSent >= effectiveContentLength) break;
                 }
                 if (!res.writableEnded && !res.destroyed) res.end();
                 return true;
@@ -2798,7 +2839,7 @@ class TelegramService {
             }
           }
 
-          const remaining = contentLength - bytesSent;
+          const remaining = effectiveContentLength - bytesSent;
           if (remaining <= 0) break;
           const chunkToSend = dataToSend.length > remaining ? dataToSend.subarray(0, remaining) : dataToSend;
 
