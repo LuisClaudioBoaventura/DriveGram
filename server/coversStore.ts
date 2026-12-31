@@ -159,7 +159,7 @@ export interface ExternalizeResult {
  * para `/api/covers/hash/<sha1>.<ext>`, deduplicando automaticamente imagens idênticas.
  * Ignora `settings` e `adultVaultSettings`.
  */
-export function externalizeCoversInData(data: any, uploadsDir: string): ExternalizeResult {
+export function externalizeCoversInData(data: unknown, uploadsDir: string): ExternalizeResult {
   let convertedCount = 0;
   let uniqueNewFiles = 0;
   let bytesSavedInJson = 0;
@@ -179,7 +179,7 @@ export function externalizeCoversInData(data: any, uploadsDir: string): External
     return saved.url;
   };
 
-  const walk = (node: any, insideCoverMap = false) => {
+  const walk = (node: unknown, insideCoverMap = false) => {
     if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) {
       for (let i = 0; i < node.length; i++) {
@@ -191,15 +191,16 @@ export function externalizeCoversInData(data: any, uploadsDir: string): External
       return;
     }
 
-    for (const key of Object.keys(node)) {
+    const record = node as Record<string, unknown>;
+    for (const key of Object.keys(record)) {
       if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
-      const val = node[key];
+      const val = record[key];
       if (insideCoverMap && typeof val === 'string') {
         const replaced = processString(val);
-        if (replaced) node[key] = replaced;
+        if (replaced) record[key] = replaced;
       } else if (COVER_FIELD_KEYS.has(key) && typeof val === 'string') {
         const replaced = processString(val);
-        if (replaced) node[key] = replaced;
+        if (replaced) record[key] = replaced;
       } else if (COVER_MAP_KEYS.has(key) && val && typeof val === 'object') {
         walk(val, true);
       } else if (val && typeof val === 'object') {
@@ -208,11 +209,12 @@ export function externalizeCoversInData(data: any, uploadsDir: string): External
     }
   };
 
-  for (const topKey of Object.keys(data)) {
+  const rootRecord = data as Record<string, unknown>;
+  for (const topKey of Object.keys(rootRecord)) {
     if (topKey === 'settings' || topKey === 'adultVaultSettings' || topKey === '__proto__' || topKey === 'constructor' || topKey === 'prototype') {
       continue;
     }
-    const section = data[topKey];
+    const section = rootRecord[topKey];
     if (COVER_MAP_KEYS.has(topKey) && section && typeof section === 'object') {
       walk(section, true);
     } else if (section && typeof section === 'object') {
@@ -228,11 +230,11 @@ export function externalizeCoversInData(data: any, uploadsDir: string): External
   };
 }
 
-export function collectReferencedCoverFiles(data: any): Set<string> {
+export function collectReferencedCoverFiles(data: unknown): Set<string> {
   const referenced = new Set<string>();
   if (!data || typeof data !== 'object') return referenced;
 
-  const walk = (node: any) => {
+  const walk = (node: unknown) => {
     if (!node) return;
     if (typeof node === 'string') {
       if (node.startsWith(HASH_COVER_URL_PREFIX)) {
@@ -248,9 +250,10 @@ export function collectReferencedCoverFiles(data: any): Set<string> {
       return;
     }
     if (typeof node === 'object') {
-      for (const key of Object.keys(node)) {
+      const record = node as Record<string, unknown>;
+      for (const key of Object.keys(record)) {
         if (key === 'settings' || key === 'adultVaultSettings') continue;
-        walk(node[key]);
+        walk(record[key]);
       }
     }
   };
@@ -414,7 +417,7 @@ export function pruneOrphanCovers(uploadsDir: string, referenced: Set<string>, g
   return removed;
 }
 
-export function getCoversStats(uploadsDir: string, data: any): {
+export function getCoversStats(uploadsDir: string, data: unknown): {
   referencedCount: number;
   localPresentCount: number;
   missingLocalCount: number;
@@ -441,7 +444,7 @@ export function getCoversStats(uploadsDir: string, data: any): {
   }
 
   let remainingDataUrlCount = 0;
-  const countDataUrls = (node: any) => {
+  const countDataUrls = (node: unknown) => {
     if (!node) return;
     if (typeof node === 'string') {
       if (node.startsWith('data:image/')) remainingDataUrlCount++;
@@ -452,9 +455,10 @@ export function getCoversStats(uploadsDir: string, data: any): {
       return;
     }
     if (typeof node === 'object') {
-      for (const k of Object.keys(node)) {
+      const record = node as Record<string, unknown>;
+      for (const k of Object.keys(record)) {
         if (k === 'settings' || k === 'adultVaultSettings') continue;
-        countDataUrls(node[k]);
+        countDataUrls(record[k]);
       }
     }
   };

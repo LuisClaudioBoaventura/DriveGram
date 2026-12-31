@@ -16,14 +16,31 @@ import {
 } from 'lucide-react';
 import { TelegramAuthState } from '../types/index.js';
 
+interface QrLoginResult {
+  success: boolean;
+  qrDataUrl?: string;
+  message?: string;
+}
+
+interface QrStatusResult {
+  isConnected?: boolean;
+  status?: string;
+  error?: string;
+}
+
+interface AuthActionResult {
+  success: boolean;
+  message?: string;
+}
+
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   authState: TelegramAuthState;
-  onStartQrLogin: (apiId?: string, apiHash?: string, password?: string) => Promise<any>;
-  onGetQrStatus: () => Promise<any>;
-  onSendCode: (apiId: string, apiHash: string, phone: string) => Promise<any>;
-  onSignIn: (code: string, password?: string) => Promise<any>;
+  onStartQrLogin: (apiId?: string, apiHash?: string, password?: string) => Promise<QrLoginResult>;
+  onGetQrStatus: () => Promise<QrStatusResult>;
+  onSendCode: (apiId: string, apiHash: string, phone: string) => Promise<AuthActionResult>;
+  onSignIn: (code: string, password?: string) => Promise<AuthActionResult>;
   onDisconnect: () => Promise<void>;
   onSuccessAuth: () => void;
   onOpenMobileServerSettings?: () => void;
@@ -80,7 +97,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   // Polling for QR Code authorization
   useEffect(() => {
-    let interval: any;
+    let interval: ReturnType<typeof setInterval> | undefined;
     if (isOpen && authMethod === 'qr' && !authState.isConnected && qrImage) {
       interval = setInterval(async () => {
         const statusData = await onGetQrStatus();
@@ -112,7 +129,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     const res = await onSendCode(apiId, apiHash, phone);
     if (res.success) {
       setPhoneStep('code');
-      setSuccessMsg(res.message);
+      setSuccessMsg(res.message || '');
     } else {
       setError(res.message || 'Falha ao solicitar código');
     }
@@ -127,7 +144,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
     const res = await onSignIn(code, password);
     if (res.success) {
-      setSuccessMsg(res.message);
+      setSuccessMsg(res.message || '');
       onSuccessAuth();
       setTimeout(() => {
         onClose();

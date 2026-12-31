@@ -49,7 +49,7 @@ export const SeriesCatalog: React.FC<SeriesCatalogProps> = ({
       } else {
         onShowToast?.('✅ Catálogo já está 100% atualizado com o Drive!', 'success');
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Erro ao sincronizar pastas de séries:', err);
       onShowToast?.('Erro ao sincronizar pastas de Séries e Animes.', 'error');
     } finally {

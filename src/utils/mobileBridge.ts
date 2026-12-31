@@ -4,10 +4,29 @@ import { App as CapApp } from '@capacitor/app';
 
 const SERVER_URL_KEY = 'drivegram_custom_server_url';
 
+interface DriveGramAndroidBridge {
+  getStatusBarHeightDp?: () => number | string;
+  getNavigationBarHeightDp?: () => number | string;
+  downloadAndInstallApk?: (apkUrl: string, versionName: string) => void;
+  openNativeFolder?: (path: string) => void;
+}
+
+interface NodeJsMobileBridge {
+  start?: (entry: string, callback: (err: unknown) => void) => void;
+}
+
+type DriveGramWindow = Omit<Window, 'DriveGramAndroidBridge'> & {
+  __TAURI_INTERNALS__?: unknown;
+  __TAURI__?: unknown;
+  DriveGramAndroidBridge?: DriveGramAndroidBridge;
+  nodejs?: NodeJsMobileBridge;
+};
+
 export function isTauriPlatform(): boolean {
   if (typeof window === 'undefined') return false;
-  return typeof (window as any).__TAURI_INTERNALS__ !== 'undefined' ||
-         typeof (window as any).__TAURI__ !== 'undefined' ||
+  const win = window as DriveGramWindow;
+  return typeof win.__TAURI_INTERNALS__ !== 'undefined' ||
+         typeof win.__TAURI__ !== 'undefined' ||
          window.location.hostname === 'tauri.localhost' ||
          window.location.protocol === 'tauri:' ||
          window.location.origin.includes('tauri.localhost');
@@ -63,7 +82,7 @@ export function initMobileBridge(onHardwareBack?: () => boolean): void {
 
     // Sync status bar & navigation bar heights from Android bridge if present
     try {
-      const androidBridge = (window as any).DriveGramAndroidBridge;
+      const androidBridge = (window as DriveGramWindow).DriveGramAndroidBridge;
       if (androidBridge) {
         if (typeof androidBridge.getStatusBarHeightDp === 'function') {
           const heightDp = Number(androidBridge.getStatusBarHeightDp()) || 0;
@@ -86,8 +105,9 @@ export function initMobileBridge(onHardwareBack?: () => boolean): void {
 
     // Start Embedded Local Node.js Mobile Server if available
     try {
-      if ((window as any).nodejs && typeof (window as any).nodejs.start === 'function') {
-        (window as any).nodejs.start('main.js', (err: any) => {
+      const nodejs = (window as DriveGramWindow).nodejs;
+      if (nodejs && typeof nodejs.start === 'function') {
+        nodejs.start('main.js', (err: unknown) => {
           if (err) {
             console.error('[DriveGram Mobile] Node.js Mobile start error:', err);
           } else {

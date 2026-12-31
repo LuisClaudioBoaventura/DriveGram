@@ -239,9 +239,9 @@ export function registerComicsRoutes(
       });
 
       res.status(201).json(newComic);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error creating comic from folder:', e);
-      res.status(500).json({ error: e.message || 'Erro ao criar quadrinho da pasta' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao criar quadrinho da pasta') });
     }
   });
 
@@ -249,9 +249,9 @@ export function registerComicsRoutes(
     try {
       const result = db.syncComicsFromRootFolder();
       res.json(result);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error syncing comics from root folder:', e);
-      res.status(500).json({ error: e.message || 'Erro ao sincronizar pastas de quadrinhos e mangás' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao sincronizar pastas de quadrinhos e mangás') });
     }
   });
 

@@ -25,6 +25,38 @@ import { FolderItem, AudioTrack } from '../types/index.js';
 import { getLibraryEligibleFolders } from '../utils/libraryFolderUtils.js';
 import { fetchAndParsePodcastRss } from '../utils/podcastRssParser.js';
 
+interface ImportedPodcastEpisode {
+  id?: string;
+  title?: string;
+  artist?: string;
+  duration?: string;
+  durationSeconds?: number;
+  audioUrl?: string;
+  order?: number;
+  trackNumber?: number;
+  releaseDate?: string;
+  pubDate?: string;
+  description?: string;
+  summary?: string;
+  coverImage?: string;
+}
+
+interface ITunesPodcastSearchItem {
+  collectionId?: number;
+  trackId?: number;
+  collectionName?: string;
+  trackName?: string;
+  artistName?: string;
+  artworkUrl600?: string;
+  artworkUrl100?: string;
+  artworkUrl60?: string;
+  primaryGenreName?: string;
+  feedUrl?: string;
+  trackCount?: number;
+  releaseDate?: string;
+  country?: string;
+}
+
 interface OnlinePodcastResult {
   id: string;
   title: string;
@@ -38,7 +70,7 @@ interface OnlinePodcastResult {
   trackCount: number;
   releaseDate?: string;
   country?: string;
-  episodes?: any[];
+  episodes?: ImportedPodcastEpisode[];
 }
 
 interface NewAudioModalProps {
@@ -68,7 +100,7 @@ interface NewAudioModalProps {
     coverImage?: string;
     feedUrl?: string;
     folderId?: string;
-    episodes?: any[];
+    episodes?: ImportedPodcastEpisode[];
   }) => Promise<void>;
   onAddCategory?: (category: string) => Promise<void>;
 }
@@ -239,8 +271,8 @@ export const NewAudioModal: React.FC<NewAudioModalProps> = ({
           const data = await res.json();
           results = data.results || [];
         }
-      } catch (beErr: any) {
-        if (beErr.name === 'AbortError') return;
+      } catch (beErr: unknown) {
+        if (beErr instanceof Error && beErr.name === 'AbortError') return;
         console.warn('Backend search failed, trying direct iTunes search:', beErr);
       }
 
@@ -249,14 +281,14 @@ export const NewAudioModal: React.FC<NewAudioModalProps> = ({
         const itunesUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(trimmed)}&media=podcast&entity=podcast&limit=30`;
         const directRes = await fetch(itunesUrl, { signal: controller.signal });
         if (directRes.ok) {
-          const directData = await directRes.json();
-          results = (directData.results || []).map((item: any) => ({
-            id: String(item.collectionId || item.trackId),
-            title: item.collectionName || item.trackName,
-            artist: item.artistName,
-            host: item.artistName,
-            coverImage: item.artworkUrl600 || item.artworkUrl100 || item.artworkUrl60,
-            genre: item.primaryGenreName,
+          const directData = await directRes.json() as { results?: ITunesPodcastSearchItem[] };
+          results = (directData.results || []).map((item) => ({
+            id: String(item.collectionId || item.trackId || ''),
+            title: item.collectionName || item.trackName || '',
+            artist: item.artistName || '',
+            host: item.artistName || '',
+            coverImage: item.artworkUrl600 || item.artworkUrl100 || item.artworkUrl60 || '',
+            genre: item.primaryGenreName || '',
             category: item.primaryGenreName || 'Podcasts',
             feedUrl: item.feedUrl,
             trackCount: item.trackCount || 0,
@@ -267,8 +299,8 @@ export const NewAudioModal: React.FC<NewAudioModalProps> = ({
       }
 
       setSearchResults(results);
-    } catch (e: any) {
-      if (e.name === 'AbortError') return;
+    } catch (e: unknown) {
+      if (e instanceof Error && e.name === 'AbortError') return;
       setSearchError('Falha ao conectar com o serviço de busca.');
     } finally {
       setIsSearching(false);
@@ -301,9 +333,9 @@ export const NewAudioModal: React.FC<NewAudioModalProps> = ({
       } else {
         setRssError('Não foi possível extrair dados válidos deste Feed RSS.');
       }
-    } catch (e: any) {
-      if (e.name === 'AbortError') return;
-      setRssError(e.message || 'Falha ao conectar com o Feed RSS fornecido. Verifique o link.');
+    } catch (e: unknown) {
+      if (e instanceof Error && e.name === 'AbortError') return;
+      setRssError(e instanceof Error && e.message ? e.message : 'Falha ao conectar com o Feed RSS fornecido. Verifique o link.');
     } finally {
       setIsParsingRss(false);
       rssAbortControllerRef.current = null;

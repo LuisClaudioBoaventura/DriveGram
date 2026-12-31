@@ -188,7 +188,7 @@ export const AudioCatalog: React.FC<AudioCatalogProps> = ({
       } else {
         onShowToast?.('✅ Catálogo já está 100% atualizado com o Drive!', 'success');
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Erro ao sincronizar pastas de áudio:', err);
       onShowToast?.('Erro ao sincronizar pastas de Músicas e Podcasts.', 'error');
     } finally {

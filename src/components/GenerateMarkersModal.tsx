@@ -82,9 +82,9 @@ export const GenerateMarkersModal: React.FC<GenerateMarkersModalProps> = ({
         setCues(parsed);
         const initialTs = generateTimestampsFromCues(parsed, generationMode, videoDuration);
         setGeneratedTimestamps(initialTs);
-      } catch (err: any) {
+      } catch (err: unknown) {
         console.error('Error parsing subtitles for markers:', err);
-        setError(err.message || 'Erro ao ler arquivo de legenda.');
+        setError(err instanceof Error && err.message ? err.message : 'Erro ao ler arquivo de legenda.');
       } finally {
         setIsLoading(false);
       }

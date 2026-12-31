@@ -1,9 +1,19 @@
 import { resolveApiUrl } from './mobileBridge.js';
+import type { Course, DriveItem, MovieVideo, RecipeVideo, SeriesShow } from '../types/index.js';
 
 export interface YouTubeSaveProgress {
   progress: number;
   stageLabel: string;
   speed?: string;
+}
+
+export interface YouTubeSaveResult<TVideo = MovieVideo | RecipeVideo> {
+  success: boolean;
+  alreadySaved?: boolean;
+  file?: DriveItem;
+  series?: SeriesShow;
+  course?: Course;
+  video?: TVideo;
 }
 
 export interface SaveYouTubeToTelegramParams {
@@ -22,17 +32,22 @@ export function isYouTubeVideoUrl(url?: string | null): boolean {
   return /(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/))([a-zA-Z0-9_-]{11})/i.test(url);
 }
 
+export function saveYouTubeVideoToTelegram(
+  params: SaveYouTubeToTelegramParams & { targetType: 'recipe' },
+  onProgress?: (info: YouTubeSaveProgress) => void
+): Promise<YouTubeSaveResult<RecipeVideo>>;
+export function saveYouTubeVideoToTelegram(
+  params: SaveYouTubeToTelegramParams & { targetType: 'movie_video' },
+  onProgress?: (info: YouTubeSaveProgress) => void
+): Promise<YouTubeSaveResult<MovieVideo>>;
+export function saveYouTubeVideoToTelegram(
+  params: SaveYouTubeToTelegramParams,
+  onProgress?: (info: YouTubeSaveProgress) => void
+): Promise<YouTubeSaveResult<MovieVideo | RecipeVideo>>;
 export async function saveYouTubeVideoToTelegram(
   params: SaveYouTubeToTelegramParams,
   onProgress?: (info: YouTubeSaveProgress) => void
-): Promise<{
-  success: boolean;
-  alreadySaved?: boolean;
-  file?: any;
-  series?: any;
-  course?: any;
-  video?: any;
-}> {
+): Promise<YouTubeSaveResult<MovieVideo | RecipeVideo>> {
   const uploadId = `yt-save-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
   let stopped = false;
 

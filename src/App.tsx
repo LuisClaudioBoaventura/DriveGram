@@ -69,7 +69,7 @@ const ViewLoadingFallback: React.FC = () => (
 );
 import { checkForAppUpdates, UpdateInfo } from './utils/updater.js';
 import { resolveApiUrl } from './utils/mobileBridge.js';
-import { useFileSystem } from './hooks/useFileSystem.js';
+import { useFileSystem, type ActiveTabType } from './hooks/useFileSystem.js';
 import { useTelegram } from './hooks/useTelegram.js';
 import { useCourses } from './hooks/useCourses.js';
 import { useBooks } from './hooks/useBooks.js';
@@ -219,7 +219,11 @@ export function App() {
   } | null>(null);
   const [selectedPersonalVideoForView, setSelectedPersonalVideoForView] = useState<PersonalVideo | null>(null);
   const [selectedRecipeForView, setSelectedRecipeForView] = useState<RecipeVideo | null>(null);
-  const [activePipVideo, setActivePipVideo] = useState<{ video: MovieVideo; isPersonal?: boolean } | null>(null);
+  const [activePipVideo, setActivePipVideo] = useState<{
+    video: MovieVideo;
+    isPersonal?: boolean;
+    personalVideo?: PersonalVideo;
+  } | null>(null);
   const [activePipCourse, setActivePipCourse] = useState<Course | null>(null);
 
   const activePlayingMovie = (selectedVideoForView || (selectedPersonalVideoForView ? {
@@ -318,14 +322,25 @@ export function App() {
     setIsDragging(false);
   };
 
-  const traverseDirectory = async (entry: any, path = ''): Promise<{ file: File; relativePath: string }[]> => {
+  interface AppFileSystemEntry {
+    isFile: boolean;
+    isDirectory: boolean;
+    name: string;
+    file?: (resolve: (file: File) => void) => void;
+    createReader?: () => {
+      readEntries: (resolve: (entries: AppFileSystemEntry[]) => void) => void;
+    };
+  }
+
+  const traverseDirectory = async (entry: AppFileSystemEntry, path = ''): Promise<{ file: File; relativePath: string }[]> => {
     let results: { file: File; relativePath: string }[] = [];
-    if (entry.isFile) {
-      const file: File = await new Promise((resolve) => entry.file(resolve));
+    if (entry.isFile && entry.file) {
+      const entryFile = entry.file.bind(entry);
+      const file: File = await new Promise((resolve) => entryFile(resolve));
       results.push({ file, relativePath: path + file.name });
-    } else if (entry.isDirectory) {
+    } else if (entry.isDirectory && entry.createReader) {
       const reader = entry.createReader();
-      const entries: any[] = await new Promise((resolve) => {
+      const entries: AppFileSystemEntry[] = await new Promise((resolve) => {
         reader.readEntries(resolve);
       });
       for (const child of entries) {
@@ -356,26 +371,26 @@ export function App() {
     setIsYouTubeModalOpen(true);
   };
 
-  const handleYouTubeImportSuccess = (result: { targetType: YouTubeTargetType; item: any }) => {
+  const handleYouTubeImportSuccess = (result: { targetType: YouTubeTargetType; item: unknown }) => {
     fs.refresh();
     refreshAllLibraries();
     if (result.targetType === 'course') {
       courses.refreshCourses();
       fs.setActiveTab('courses');
-      if (result.item) setSelectedCourseForView(result.item);
+      if (result.item) setSelectedCourseForView(result.item as Course);
       showToast('🎉 Curso importado do YouTube com sucesso!', 'success');
     } else if (result.targetType === 'podcast') {
       audioShows.fetchAudioShows();
       fs.setActiveTab('podcasts');
       if (result.item) {
-        setSelectedAudioForView(result.item);
+        setSelectedAudioForView(result.item as AudioShow);
         setSelectedAudioTrackIndex(0);
       }
       showToast('🎉 Podcast importado do YouTube com sucesso!', 'success');
     } else if (result.targetType === 'series') {
       series.fetchSeries();
       fs.setActiveTab('series');
-      if (result.item) setSelectedSeriesForView(result.item);
+      if (result.item) setSelectedSeriesForView(result.item as SeriesShow);
       showToast('🎉 Série importada do YouTube com sucesso!', 'success');
     } else if (result.targetType === 'video') {
       videos.fetchVideos();
@@ -384,7 +399,7 @@ export function App() {
     } else if (result.targetType === 'recipe') {
       recipes.refresh();
       fs.setActiveTab('recipes');
-      if (result.item) setSelectedRecipeForView(result.item);
+      if (result.item) setSelectedRecipeForView(result.item as RecipeVideo);
       showToast('🍳 Receita(s) importada(s) do YouTube com sucesso!', 'success');
     }
   };
@@ -484,7 +499,9 @@ export function App() {
   const handleOpenUploadsFolder = async () => {
     try {
       // If running inside Android Native App, trigger native Android file manager
-      const androidBridge = (window as any).DriveGramAndroidBridge;
+      const androidBridge = (window as Window & {
+        DriveGramAndroidBridge?: { openNativeFolder?: (path: string) => void };
+      }).DriveGramAndroidBridge;
       if (androidBridge && typeof androidBridge.openNativeFolder === 'function') {
         androidBridge.openNativeFolder('');
         showToast('📁 Abrindo gerenciador de arquivos do celular...', 'info');
@@ -501,7 +518,7 @@ export function App() {
       } else {
         showToast(data.message || 'Não foi possível abrir a pasta nativa.', 'error');
       }
-    } catch (e: any) {
+    } catch (_e: unknown) {
       showToast('Erro ao abrir pasta local de arquivos.', 'error');
     }
   };
@@ -540,7 +557,7 @@ export function App() {
     selectedAdultVideoForView
   ]);
 
-  const handleSelectTab = (tab: any) => {
+  const handleSelectTab = (tab: ActiveTabType) => {
     fs.setActiveTab(tab);
     if (tab !== 'courses') {
       setSelectedCourseForView(null);
@@ -556,8 +573,8 @@ export function App() {
     }
     if (tab !== 'personal-videos') {
       setSelectedPersonalVideoForView(null);
-    } else if (activePipVideo && activePipVideo.isPersonal) {
-      setSelectedPersonalVideoForView(activePipVideo.video as any);
+    } else if (activePipVideo && activePipVideo.isPersonal && activePipVideo.personalVideo) {
+      setSelectedPersonalVideoForView(activePipVideo.personalVideo);
     }
     if (tab !== 'recipes') setSelectedRecipeForView(null);
     if (tab !== 'series') setSelectedSeriesForView(null);
@@ -707,13 +724,18 @@ export function App() {
                 }
               }}
               onEnterPiP={() => {
-                setActivePipVideo({ video: activePlayingMovie, isPersonal: isPersonalMovie });
+                setActivePipVideo({
+                  video: activePlayingMovie,
+                  isPersonal: isPersonalMovie,
+                  personalVideo: isPersonalMovie ? (selectedPersonalVideoForView ?? activePipVideo?.personalVideo) : undefined
+                });
               }}
               onLeavePiP={() => {}}
               onRestoreToTab={() => {
                 fs.setActiveTab(isPersonalMovie ? 'personal-videos' : 'videos');
                 if (isPersonalMovie) {
-                  setSelectedPersonalVideoForView(activePlayingMovie as any);
+                  const personal = selectedPersonalVideoForView ?? activePipVideo?.personalVideo;
+                  if (personal) setSelectedPersonalVideoForView(personal);
                 } else {
                   setSelectedVideoForView(activePlayingMovie);
                 }
@@ -721,7 +743,19 @@ export function App() {
               }}
               onUpdateVideo={async (updated) => {
                 if (isPersonalMovie) {
-                  await personalVideos.updatePersonalVideo(updated as any);
+                  const basePersonal =
+                    selectedPersonalVideoForView ??
+                    activePipVideo?.personalVideo ??
+                    personalVideos.personalVideos.find(v => v.id === updated.id);
+                  if (basePersonal) {
+                    await personalVideos.updatePersonalVideo({
+                      ...basePersonal,
+                      ...updated,
+                      id: basePersonal.id,
+                      createdAt: basePersonal.createdAt,
+                      updatedAt: updated.updatedAt || basePersonal.updatedAt
+                    });
+                  }
                 } else {
                   await videos.updateVideo(updated);
                 }
@@ -1198,8 +1232,8 @@ export function App() {
                   }
                   fs.refresh();
                   showToast('🗑️ Receita excluída com sucesso!', 'success');
-                } catch (err: any) {
-                  showToast(err?.message || 'Erro ao excluir receita.', 'error');
+                } catch (err: unknown) {
+                  showToast(err instanceof Error && err.message ? err.message : 'Erro ao excluir receita.', 'error');
                 }
               }}
               onToggleFavorite={recipes.toggleFavorite}
@@ -1949,7 +1983,7 @@ export function App() {
         }}
         onSave={async (data) => {
           if (editingPerformer) {
-            await adultVault.updatePerformer({ ...editingPerformer, ...data } as any);
+            await adultVault.updatePerformer({ ...editingPerformer, ...data, id: editingPerformer.id });
           } else {
             await adultVault.createPerformer(data);
           }

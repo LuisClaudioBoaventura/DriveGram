@@ -11,6 +11,7 @@ import {
   isOfficialReleaseUrl,
   safeFetch
 } from '../utils/security.js';
+import { getErrorMessage } from '../utils/errors.js';
 
 export interface SystemRouteDeps {
   db: typeof dbInstance;
@@ -179,8 +180,8 @@ export function registerSystemRoutes(
           child.on('error', () => {});
           child.unref();
         }
-      } catch (spawnErr: any) {
-        console.warn('[DriveGram System] Aviso ao despachar comando do explorador nativo:', spawnErr?.message || spawnErr);
+      } catch (spawnErr: unknown) {
+        console.warn('[DriveGram System] Aviso ao despachar comando do explorador nativo:', getErrorMessage(spawnErr));
       }
 
       return res.json({
@@ -188,11 +189,11 @@ export function registerSystemRoutes(
         path: targetPath,
         message: 'Pasta aberta no explorador de arquivos'
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('[DriveGram System] Erro ao abrir pasta local:', error);
       return res.status(500).json({
         success: false,
-        error: error?.message || 'Falha ao abrir pasta local',
+        error: getErrorMessage(error, 'Falha ao abrir pasta local'),
         path: uploadsDir
       });
     }
@@ -216,8 +217,8 @@ export function registerSystemRoutes(
         spawn('xdg-open', [dataDir], { detached: true, stdio: 'ignore' }).unref();
       }
       return res.json({ success: true, path: dataDir, message: 'Pasta de logs aberta com sucesso' });
-    } catch (err: any) {
-      return res.status(500).json({ error: err?.message || 'Falha ao abrir pasta de logs' });
+    } catch (err: unknown) {
+      return res.status(500).json({ error: getErrorMessage(err, 'Falha ao abrir pasta de logs') });
     }
   });
 
@@ -236,7 +237,7 @@ export function registerSystemRoutes(
         spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
       }
       return res.json({ success: true });
-    } catch (err: any) {
+    } catch (err: unknown) {
       return res.status(500).json({ error: 'Falha ao abrir URL no navegador' });
     }
   });
@@ -339,10 +340,10 @@ export function registerSystemRoutes(
             }
           }, 1000);
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         console.error('[DriveGram Updater] Erro ao baixar atualização:', err);
         desktopUpdateState.status = 'error';
-        desktopUpdateState.error = err?.message || 'Erro ao baixar atualização';
+        desktopUpdateState.error = getErrorMessage(err, 'Erro ao baixar atualização');
         desktopUpdateState.isDownloading = false;
       }
     })();

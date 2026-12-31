@@ -105,7 +105,7 @@ export function useFileSystem() {
     fileList: FileList | File[] | { file: File; relativePath?: string }[],
     targetFolderId = currentFolderId
   ): Promise<DriveItem[]> => {
-    const rawItems = Array.from(fileList as any[]);
+    const rawItems: (File | { file: File; relativePath?: string })[] = Array.isArray(fileList) ? fileList : Array.from(fileList);
     if (rawItems.length === 0) return [];
 
     const runBatch = async (): Promise<DriveItem[]> => {
@@ -115,8 +115,10 @@ export function useFileSystem() {
       const items: { file: File; relativePath: string }[] = [];
 
       for (const item of rawItems) {
-        const file: File = item instanceof File ? item : item.file || item;
-        const relativePath: string = (item as any).relativePath || (file as any).webkitRelativePath || '';
+        const isFileInstance = item instanceof File;
+        const file: File = isFileInstance ? item : item.file;
+        const webkitPath = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
+        const relativePath: string = (isFileInstance ? undefined : item.relativePath) || webkitPath || '';
         const dedupeKey = `${targetFolderId || 'root'}:${(relativePath || file.name).toLowerCase()}:${file.size}`;
         if (!seenBatchKeys.has(dedupeKey)) {
           seenBatchKeys.add(dedupeKey);
@@ -155,7 +157,7 @@ export function useFileSystem() {
         await new Promise<void>((resolve) => {
           const startTime = Date.now();
           const xhr = new XMLHttpRequest();
-          let pollTimer: any = null;
+          let pollTimer: ReturnType<typeof setInterval> | null = null;
 
           const startCloudPolling = () => {
             if (pollTimer) return;
@@ -549,7 +551,7 @@ export function useFileSystem() {
       setUploads(prev => [newUpload, ...prev.filter(u => u.id !== uploadId)]);
     }
 
-    let pollTimer: any = setInterval(async () => {
+    const pollTimer: ReturnType<typeof setInterval> = setInterval(async () => {
       try {
         const res = await fetch(`/api/uploads/progress/${uploadId}`);
         if (res.ok) {
@@ -596,16 +598,17 @@ export function useFileSystem() {
       }
       await fetchItems();
       return data;
-    } catch (e: any) {
+    } catch (e: unknown) {
       clearInterval(pollTimer);
+      const errMsg = e instanceof Error ? e.message : (typeof e === 'string' ? e : '');
       setUploads(prev => prev.map(u => u.id === uploadId ? {
         ...u,
         status: 'error',
         stage: 'error',
         stageLabel: 'Falha no envio',
-        error: e.message || 'Erro no envio'
+        error: errMsg || 'Erro no envio'
       } : u));
-      return { success: false, error: e.message || 'Erro ao reenviar arquivo para o Telegram' };
+      return { success: false, error: errMsg || 'Erro ao reenviar arquivo para o Telegram' };
     } finally {
       setRetryingFileIds(prev => prev.filter(id => id !== fileId));
     }
@@ -619,8 +622,9 @@ export function useFileSystem() {
       const data = await res.json();
       await fetchItems();
       return data;
-    } catch (e: any) {
-      return { success: false, error: e.message || 'Erro ao sincronizar arquivos pendentes' };
+    } catch (e: unknown) {
+      const errMsg = e instanceof Error ? e.message : (typeof e === 'string' ? e : '');
+      return { success: false, error: errMsg || 'Erro ao sincronizar arquivos pendentes' };
     } finally {
       setRetryingFileIds(prev => prev.filter(id => !pendingIds.includes(id)));
     }

@@ -251,7 +251,7 @@ const EditSeriesModalInner: React.FC<EditSeriesModalProps & { series: NonNullabl
                   </label>
                   <select
                     value={status}
-                    onChange={(e) => setStatus(e.target.value as any)}
+                    onChange={(e) => setStatus(e.target.value as 'watching' | 'completed' | 'plan_to_watch')}
                     className="w-full px-3.5 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-drive-darkBg text-gray-900 dark:text-gray-100 text-xs font-medium focus:ring-2 focus:ring-purple-500 focus:outline-none"
                   >
                     <option value="watching">Assistindo</option>

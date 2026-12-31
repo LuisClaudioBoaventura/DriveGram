@@ -27,6 +27,53 @@ export interface SearchGoogleBooksParams {
   signal?: AbortSignal;
 }
 
+interface GoogleBooksIdentifier {
+  type?: string;
+  identifier?: string;
+}
+
+interface GoogleBooksImageLinks {
+  extraLarge?: string;
+  large?: string;
+  medium?: string;
+  thumbnail?: string;
+  smallThumbnail?: string;
+}
+
+interface GoogleBooksApiItem {
+  id: string;
+  volumeInfo?: {
+    title?: string;
+    subtitle?: string;
+    authors?: string[];
+    publisher?: string;
+    publishedDate?: string;
+    description?: string;
+    pageCount?: number;
+    categories?: string[];
+    language?: string;
+    imageLinks?: GoogleBooksImageLinks;
+    industryIdentifiers?: GoogleBooksIdentifier[];
+    previewLink?: string;
+    infoLink?: string;
+  };
+}
+
+interface OpenLibraryDoc {
+  key?: string;
+  title?: string;
+  subtitle?: string;
+  author_name?: string[];
+  publisher?: string[];
+  first_publish_year?: number;
+  first_sentence?: string[];
+  number_of_pages_median?: number;
+  subject?: string[];
+  language?: string[];
+  cover_i?: number;
+  isbn?: string[];
+}
+
 export async function searchGoogleBooks(params: SearchGoogleBooksParams): Promise<{ results: GoogleBookSearchResultItem[]; error?: string }> {
   const { query, apiKey, lang, signal } = params;
   const trimmed = query.trim();
@@ -48,8 +95,8 @@ export async function searchGoogleBooks(params: SearchGoogleBooksParams): Promis
         return { results: data.results };
       }
     }
-  } catch (e: any) {
-    if (e.name === 'AbortError') throw e;
+  } catch (e: unknown) {
+    if (e instanceof Error && e.name === 'AbortError') throw e;
     console.warn('[GoogleBooksService] Backend proxy search failed, trying direct query:', e);
   }
 
@@ -65,10 +112,10 @@ export async function searchGoogleBooks(params: SearchGoogleBooksParams): Promis
     if (res.ok) {
       const data = await res.json();
       if (data.items && Array.isArray(data.items)) {
-        const results: GoogleBookSearchResultItem[] = data.items.map((item: any) => {
+        const results: GoogleBookSearchResultItem[] = (data.items as GoogleBooksApiItem[]).map((item) => {
           const info = item.volumeInfo || {};
-          const isbns = info.industryIdentifiers || [];
-          const isbnObj = isbns.find((x: any) => x.type === 'ISBN_13') || isbns.find((x: any) => x.type === 'ISBN_10') || isbns[0];
+          const isbns: GoogleBooksIdentifier[] = info.industryIdentifiers || [];
+          const isbnObj = isbns.find((x) => x.type === 'ISBN_13') || isbns.find((x) => x.type === 'ISBN_10') || isbns[0];
           
           let coverImage = '';
           if (info.imageLinks) {
@@ -107,8 +154,8 @@ export async function searchGoogleBooks(params: SearchGoogleBooksParams): Promis
         }
       }
     }
-  } catch (e: any) {
-    if (e.name === 'AbortError') throw e;
+  } catch (e: unknown) {
+    if (e instanceof Error && e.name === 'AbortError') throw e;
     console.warn('[GoogleBooksService] Direct Google Books query failed:', e);
   }
 
@@ -119,7 +166,7 @@ export async function searchGoogleBooks(params: SearchGoogleBooksParams): Promis
     if (res.ok) {
       const data = await res.json();
       if (data.docs && Array.isArray(data.docs)) {
-        const results: GoogleBookSearchResultItem[] = data.docs.map((doc: any) => {
+        const results: GoogleBookSearchResultItem[] = (data.docs as OpenLibraryDoc[]).map((doc) => {
           const coverId = doc.cover_i;
           const isbn = Array.isArray(doc.isbn) ? doc.isbn[0] : undefined;
           let coverImage = '';
@@ -150,8 +197,8 @@ export async function searchGoogleBooks(params: SearchGoogleBooksParams): Promis
         return { results };
       }
     }
-  } catch (e: any) {
-    if (e.name === 'AbortError') throw e;
+  } catch (e: unknown) {
+    if (e instanceof Error && e.name === 'AbortError') throw e;
   }
 
   return { results: [], error: 'Nenhum livro encontrado com este termo.' };

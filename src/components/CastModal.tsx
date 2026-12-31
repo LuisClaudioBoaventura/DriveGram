@@ -105,7 +105,10 @@ export const CastModal: React.FC<CastModalProps> = ({
 
   const handleNativeCastPrompt = () => {
     if (videoElementRef?.current) {
-      const v = videoElementRef.current as any;
+      const v = videoElementRef.current as HTMLVideoElement & {
+        remote?: { prompt?: () => Promise<void> };
+        webkitShowPlaybackTargetPicker?: () => void;
+      };
       if (v.remote?.prompt) {
         v.remote.prompt().catch(() => {});
       } else if (v.webkitShowPlaybackTargetPicker) {

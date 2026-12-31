@@ -24,7 +24,7 @@ export function useCast(options?: UseCastOptions) {
   const [mirrorRoomId] = useState(() => `dg-screen-${Math.random().toString(36).substring(2, 7)}`);
   const mirrorStreamRef = useRef<MediaStream | null>(null);
   const mirrorPcRef = useRef<RTCPeerConnection | null>(null);
-  const mirrorPollIntervalRef = useRef<any>(null);
+  const mirrorPollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Scan network for devices and retrieve server LAN IP
   const scanDevices = useCallback(async () => {
@@ -212,11 +212,12 @@ export function useCast(options?: UseCastOptions) {
         throw new Error('Captura de tela não suportada neste ambiente');
       }
 
+      const videoConstraints: MediaTrackConstraints & { displaySurface?: string } = {
+        displaySurface: 'monitor',
+        frameRate: { ideal: 60, max: 60 }
+      };
       const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          displaySurface: 'monitor',
-          frameRate: { ideal: 60, max: 60 }
-        } as any,
+        video: videoConstraints,
         audio: true
       });
 
@@ -288,7 +289,7 @@ export function useCast(options?: UseCastOptions) {
       };
 
       return stream;
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn('[useCast] Erro ao iniciar espelhamento de tela:', err);
       setIsMirroring(false);
       return null;

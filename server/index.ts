@@ -1,9 +1,24 @@
 import 'dotenv/config';
+import { getErrorMessage } from './utils/errors.js';
 
-process.on('unhandledRejection', (reason: any) => {
-  console.warn('[Process Warn] Unhandled rejection:', reason?.message || reason);
+interface ErrnoWithPort extends NodeJS.ErrnoException {
+  port?: number;
+}
+
+interface HttpErrorLike {
+  type?: string;
+  status?: number;
+  message?: string;
+}
+
+interface RequestWithMulterFlag extends express.Request {
+  __multerError?: boolean;
+}
+
+process.on('unhandledRejection', (reason: unknown) => {
+  console.warn('[Process Warn] Unhandled rejection:', getErrorMessage(reason, String(reason)));
 });
-process.on('uncaughtException', (err: any) => {
+process.on('uncaughtException', (err: ErrnoWithPort) => {
   // EADDRINUSE é irrecuperável — não adianta continuar sem escutar na porta
   if (err.code === 'EADDRINUSE') {
     const port = err.port || 5000;
@@ -12,7 +27,7 @@ process.on('uncaughtException', (err: any) => {
     console.error(`[DriveGram] Para liberar manualmente: netstat -aon | findstr :${port}\n`);
     process.exit(1);
   }
-  console.error('[Process Error] Uncaught exception:', err?.message || err);
+  console.error('[Process Error] Uncaught exception:', getErrorMessage(err, String(err)));
 });
 
 import express from 'express';
@@ -51,7 +66,7 @@ import {
   isAllowedCorsOrigin,
   getCorsHeadersForOrigin
 } from './utils/security.js';
-import { FileType, DriveItem } from '../src/types/index.js';
+import { FileType, DriveItem, TelegramMetadata } from '../src/types/index.js';
 import {
   estimateAudioDurationSeconds,
   formatSecondsToDurationString,
@@ -126,13 +141,13 @@ db.setCloudBackupCallback(async () => {
       }
       await telegramService.syncMetadataToTelegram();
     }
-  } catch (err: any) {
-    console.warn('[DriveGram Auto-Backup] Erro ao sincronizar metadados no Telegram em segundo plano:', err?.message || err);
+  } catch (err: unknown) {
+    console.warn('[DriveGram Auto-Backup] Erro ao sincronizar metadados no Telegram em segundo plano:', getErrorMessage(err, String(err)));
   }
 });
 
 // Helper para localizar arquivos locais existentes testando múltiplos nomes possíveis
-export function resolveExistingLocalFilePath(file: any): string | null {
+export function resolveExistingLocalFilePath(file: DriveItem | null | undefined): string | null {
   if (!file) return null;
   const candidates = [
     file.telegramMeta?.telegramFileName,
@@ -186,9 +201,9 @@ app.use((_req, res, next) => {
 // Sanitiza mensagens de erro 5xx para não vazar caminhos absolutos do host ou stack traces
 app.use((_req, res, next) => {
   const originalJson = res.json.bind(res);
-  res.json = ((body: any) => {
+  res.json = ((body: unknown) => {
     if (res.statusCode >= 500 && body && typeof body === 'object' && !Array.isArray(body)) {
-      const sanitized: Record<string, any> = { ...body };
+      const sanitized: Record<string, unknown> = { ...(body as Record<string, unknown>) };
       if (typeof sanitized.error === 'string') {
         sanitized.error = sanitizeErrorMessage(sanitized.error, 'Erro interno do servidor');
       }
@@ -431,8 +446,8 @@ app.post('/api/folders/repair-orphans', (_req, res) => {
   try {
     const result = db.repairOrphanFolders();
     res.json(result);
-  } catch (e: any) {
-    res.status(500).json({ error: e.message || 'Erro ao reparar pastas órfãs' });
+  } catch (e: unknown) {
+    res.status(500).json({ error: getErrorMessage(e, 'Erro ao reparar pastas órfãs') });
   }
 });
 
@@ -498,25 +513,28 @@ app.get(['/api/uploads/progress/:id', '/api/upload-progress/:id'], (req, res) =>
 app.post('/api/files/upload', async (req, res) => {
   // Processa o upload com multer manualmente para capturar erros do Multer (ex: arquivo grande demais)
   // dentro do handler e retornar respostas HTTP adequadas em vez do 500 genérico do Express.
+  const reqWithFlag = req as RequestWithMulterFlag;
   await new Promise<void>((resolve) => {
-    upload.single('file')(req as any, res as any, (err) => {
+    upload.single('file')(req, res, (err: unknown) => {
       if (err) {
-        const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+        const errCode = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+        const errMessage = getErrorMessage(err);
+        const status = errCode === 'LIMIT_FILE_SIZE' ? 413 : 400;
         const message =
-          err.code === 'LIMIT_FILE_SIZE'
+          errCode === 'LIMIT_FILE_SIZE'
             ? `Arquivo muito grande. Limite máximo: 2GB.`
-            : `Erro ao processar o arquivo: ${err.message}`;
-        console.error('[Upload] Multer error:', err.message, err.code);
+            : `Erro ao processar o arquivo: ${errMessage}`;
+        console.error('[Upload] Multer error:', errMessage, errCode);
         res.status(status).json({ error: message });
         // Mark as responded so the main handler skips execution
-        (req as any).__multerError = true;
+        reqWithFlag.__multerError = true;
       }
       resolve();
     });
   });
 
   // If multer already responded with an error, stop processing
-  if ((req as any).__multerError) return;
+  if (reqWithFlag.__multerError) return;
 
   const uploadId = (req.body.uploadId as string) || ('up-' + Date.now() + '-' + Math.random().toString(36).substring(2, 5));
 
@@ -626,7 +644,7 @@ app.post('/api/files/upload', async (req, res) => {
     }
 
     let uploadResolve!: (item: DriveItem) => void;
-    let uploadReject!: (err: any) => void;
+    let uploadReject!: (err: unknown) => void;
     const currentUploadPromise = new Promise<DriveItem>((resPromise, rejPromise) => {
       uploadResolve = resPromise;
       uploadReject = rejPromise;
@@ -732,16 +750,17 @@ app.post('/api/files/upload', async (req, res) => {
     } catch (_unlinkErr) {}
 
     res.status(201).json(newFile);
-  } catch (e: any) {
+  } catch (e: unknown) {
     const origName = req.file?.originalname ? fixUtf8Encoding(req.file.originalname) : 'Arquivo';
     const parentId = req.body?.parentId || 'root';
     const fSize = req.file?.size || 0;
     const fingerprint = `${parentId}:${origName.toLowerCase()}:${fSize}`;
     inFlightUploadsMap.delete(fingerprint);
 
+    const errMessage = getErrorMessage(e, 'Erro ao processar upload');
     // Log detalhado com stack trace para facilitar diagnóstico
-    console.error('[Upload] Erro no handler de upload:', e?.message || e);
-    if (e?.stack) console.error('[Upload] Stack trace:', e.stack);
+    console.error('[Upload] Erro no handler de upload:', errMessage);
+    if (e instanceof Error && e.stack) console.error('[Upload] Stack trace:', e.stack);
 
     // Limpa o arquivo temporário do disco em caso de erro (evita acúmulo de lixo)
     try {
@@ -757,22 +776,22 @@ app.post('/api/files/upload', async (req, res) => {
       progress: 0,
       speed: 'Erro',
       stage: 'error',
-      stageLabel: e?.message || 'Falha no envio',
+      stageLabel: getErrorMessage(e, 'Falha no envio'),
       updatedAt: Date.now()
     });
-    res.status(500).json({ error: e.message || 'Erro ao processar upload' });
+    res.status(500).json({ error: errMessage });
   }
 });
 
 app.patch('/api/files/:id', (req, res) => {
-  const sanitizedUpdates = stripDangerousKeys(req.body, ['id', 'createdAt']);
+  const sanitizedUpdates = stripDangerousKeys(req.body as Partial<DriveItem>, ['id', 'createdAt']);
   if (sanitizedUpdates.telegramMeta && typeof sanitizedUpdates.telegramMeta === 'object') {
     const existingFile = db.getAllFiles().find(f => f.id === req.params.id);
-    const metaUpdates = stripDangerousKeys(sanitizedUpdates.telegramMeta as Record<string, any>, ['telegramFileName']);
+    const metaUpdates = stripDangerousKeys(sanitizedUpdates.telegramMeta, ['telegramFileName']);
     if (existingFile?.telegramMeta) {
       sanitizedUpdates.telegramMeta = { ...existingFile.telegramMeta, ...metaUpdates };
     } else {
-      sanitizedUpdates.telegramMeta = metaUpdates;
+      sanitizedUpdates.telegramMeta = metaUpdates as TelegramMetadata;
     }
   }
   const file = db.updateFile(req.params.id, sanitizedUpdates);
@@ -939,8 +958,8 @@ app.get(['/api/video/:id/cache-status', '/api/file/:id/cache-status'], (req, res
       stageLabel: isCached ? 'Vídeo disponível na pasta uploads!' : (activeDownload?.stageLabel || (isActivelyDownloading ? 'Baixando...' : 'Não iniciado')),
       isDownloading: isActivelyDownloading
     });
-  } catch (e: any) {
-    res.status(500).json({ error: e.message || 'Erro ao verificar status do vídeo' });
+  } catch (e: unknown) {
+    res.status(500).json({ error: getErrorMessage(e, 'Erro ao verificar status do vídeo') });
   }
 });
 
@@ -1042,7 +1061,7 @@ app.post(['/api/video/:id/cache', '/api/file/:id/cache'], async (req, res) => {
           file.telegramMeta!.telegramFileName = diskFileName;
           db.updateFile(file.id, { telegramMeta: file.telegramMeta });
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         console.error(`[Video Download] Error downloading video ${file.id}:`, err);
         activeUploadsMap.set(uploadId, {
           uploadId,
@@ -1052,15 +1071,15 @@ app.post(['/api/video/:id/cache', '/api/file/:id/cache'], async (req, res) => {
           progress: 0,
           speed: '',
           stage: 'error',
-          stageLabel: err.message || 'Erro ao baixar vídeo para a pasta uploads',
+          stageLabel: getErrorMessage(err, 'Erro ao baixar vídeo para a pasta uploads'),
           updatedAt: Date.now()
         });
       }
     })();
 
     res.json({ cached: false, isDownloading: true, message: 'Download iniciado' });
-  } catch (e: any) {
-    res.status(500).json({ error: e.message || 'Erro ao iniciar download do vídeo' });
+  } catch (e: unknown) {
+    res.status(500).json({ error: getErrorMessage(e, 'Erro ao iniciar download do vídeo') });
   }
 });
 
@@ -1282,9 +1301,9 @@ app.get('/api/stream/:id', async (req, res) => {
                 activeUploadsMap.delete(cacheUploadId);
                 console.log(`[DriveGram Stream Cache] Arquivo "${file.name}" gravado com sucesso no disco (${streamingMode})!`);
               }
-            } catch (cacheErr: any) {
+            } catch (cacheErr: unknown) {
               activeUploadsMap.delete(cacheUploadId);
-              console.warn(`[DriveGram Stream Cache] Download em background de "${file.name}" falhou:`, cacheErr?.message);
+              console.warn(`[DriveGram Stream Cache] Download em background de "${file.name}" falhou:`, getErrorMessage(cacheErr));
             }
           })();
         }
@@ -1347,8 +1366,8 @@ app.get('/api/stream/:id', async (req, res) => {
               );
             }
           }
-        } catch (healErr: any) {
-          console.warn('[DriveGram Stream Auto-Heal] Erro ao tentar auto-recuperar ID da mensagem:', healErr?.message);
+        } catch (healErr: unknown) {
+          console.warn('[DriveGram Stream Auto-Heal] Erro ao tentar auto-recuperar ID da mensagem:', getErrorMessage(healErr));
         }
       }
 
@@ -1382,8 +1401,8 @@ app.get('/api/stream/:id', async (req, res) => {
             });
             return fs.createReadStream(filePath, { start, end: finalEnd }).pipe(res);
           }
-        } catch (cacheErr: any) {
-          console.error(`[DriveGram Stream] Cache-and-stream fallback failed:`, cacheErr?.message);
+        } catch (cacheErr: unknown) {
+          console.error(`[DriveGram Stream] Cache-and-stream fallback failed:`, getErrorMessage(cacheErr));
         }
       }
     }
@@ -1490,8 +1509,8 @@ app.get('/api/files/download/:id', async (req, res) => {
       const finalSz = fs.existsSync(filePath) ? fs.statSync(filePath).size : expectedSize;
       activeUploadsMap.set(uploadId, { uploadId, fileName: file.name, size: finalSz, transferred: finalSz, progress: 100, speed: 'Concluído', stage: 'completed', stageLabel: 'Arquivo salvo!', updatedAt: Date.now() });
       setTimeout(() => activeUploadsMap.delete(uploadId), 15000);
-    } catch (dlErr: any) {
-      activeUploadsMap.set(uploadId, { uploadId, fileName: file.name, size: expectedSize, transferred: 0, progress: 0, speed: '', stage: 'error', stageLabel: dlErr.message || 'Falha no download', updatedAt: Date.now() });
+    } catch (dlErr: unknown) {
+      activeUploadsMap.set(uploadId, { uploadId, fileName: file.name, size: expectedSize, transferred: 0, progress: 0, speed: '', stage: 'error', stageLabel: getErrorMessage(dlErr, 'Falha no download'), updatedAt: Date.now() });
     }
   }
 
@@ -1602,8 +1621,8 @@ app.post('/api/utils/image-to-base64', async (req, res) => {
       return res.status(502).json({ error: 'Não foi possível converter a imagem para base64' });
     }
     res.json({ base64 });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Erro ao converter imagem' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: getErrorMessage(err, 'Erro ao converter imagem') });
   }
 });
 
@@ -1729,8 +1748,8 @@ async function syncExistingMoviePostersToBase64() {
             // Backup opcional em segundo plano no Telegram se conectado
             telegramService.uploadCoverToTelegram(b64, v.title || 'Filme', 'movie_poster').catch(() => {});
           }
-        } catch (covErr: any) {
-          console.warn(`[DriveGram Movie Poster Base64 Sync] Failed for "${v.title}":`, covErr.message);
+        } catch (covErr: unknown) {
+          console.warn(`[DriveGram Movie Poster Base64 Sync] Failed for "${v.title}":`, getErrorMessage(covErr));
         }
       }
     }
@@ -1858,16 +1877,17 @@ if (STATIC_DIR) {
 }
 
 // Tratador global de erros (evita stack traces HTML do Express e garante códigos 400/413/500 limpos)
-app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
   if (res.headersSent) return next(err);
-  if (err?.type === 'entity.too.large' || err?.status === 413) {
+  const httpErr = (err && typeof err === 'object' ? err : {}) as HttpErrorLike;
+  if (httpErr.type === 'entity.too.large' || httpErr.status === 413) {
     return res.status(413).json({ error: 'Payload excede o limite permitido.' });
   }
   if (err instanceof SyntaxError && 'body' in err) {
     return res.status(400).json({ error: 'JSON inválido na requisição.' });
   }
-  console.error('[HTTP Error]', sanitizeErrorMessage(err?.message || String(err)));
-  return res.status(500).json({ error: sanitizeErrorMessage(err?.message, 'Erro interno do servidor') });
+  console.error('[HTTP Error]', sanitizeErrorMessage(httpErr.message || String(err)));
+  return res.status(500).json({ error: sanitizeErrorMessage(httpErr.message, 'Erro interno do servidor') });
 });
 
 const httpServer = app.listen(Number(PORT), '0.0.0.0', () => {
@@ -1886,8 +1906,8 @@ const httpServer = app.listen(Number(PORT), '0.0.0.0', () => {
       } else {
         console.log('[DriveGram Startup] Telegram não conectado ainda. Sincronização de inicialização aguardando login.');
       }
-    } catch (e: any) {
-      console.warn('[DriveGram Startup] Erro na sincronização de inicialização:', e?.message || e);
+    } catch (e: unknown) {
+      console.warn('[DriveGram Startup] Erro na sincronização de inicialização:', getErrorMessage(e, String(e)));
     }
   }, 3500);
 });
@@ -1897,11 +1917,11 @@ httpServer.timeout = 1800000; // 30 minutos
 httpServer.keepAliveTimeout = 65000;
 httpServer.headersTimeout = 66000;
 if ('requestTimeout' in httpServer) {
-  (httpServer as any).requestTimeout = 1800000; // 30 minutos (Node 18+)
+  httpServer.requestTimeout = 1800000; // 30 minutos (Node 18+)
 }
 
 // Captura erros de bind (ex: porta em uso) diretamente no servidor HTTP
-httpServer.on('error', (err: any) => {
+httpServer.on('error', (err: NodeJS.ErrnoException) => {
   if (err.code === 'EADDRINUSE') {
     console.error(`\n[DriveGram] ERRO: A porta ${PORT} já está em uso!`);
     console.error(`[DriveGram] Feche o DriveGram anterior (Ctrl+C) ou rode o iniciar.bat novamente.\n`);

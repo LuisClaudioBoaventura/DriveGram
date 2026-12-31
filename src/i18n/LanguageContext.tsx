@@ -43,13 +43,13 @@ interface LanguageContextType {
 
 const LanguageContext = createContext<LanguageContextType | null>(null);
 
-function getNestedValue(obj: any, path: string): string | undefined {
-  if (!obj || !path) return undefined;
+function getNestedValue(obj: unknown, path: string): string | undefined {
+  if (!obj || typeof obj !== 'object' || !path) return undefined;
   const parts = path.split('.');
-  let current = obj;
+  let current: unknown = obj;
   for (const part of parts) {
-    if (current === undefined || current === null) return undefined;
-    current = current[part];
+    if (current === undefined || current === null || typeof current !== 'object') return undefined;
+    current = (current as Record<string, unknown>)[part];
   }
   return typeof current === 'string' ? current : undefined;
 }
@@ -153,7 +153,7 @@ export function useTranslation() {
     return {
       language: 'pt' as AppLanguage,
       setLanguage: async () => {},
-      t: (path: string, paramsOrFallback?: any, fallback?: string) => {
+      t: (path: string, paramsOrFallback?: Record<string, string | number> | string, fallback?: string) => {
         if (typeof paramsOrFallback === 'string') return paramsOrFallback;
         if (fallback) return fallback;
         const currentDict = translations.pt;

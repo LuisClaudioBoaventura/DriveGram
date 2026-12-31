@@ -1,5 +1,7 @@
 import type express from 'express';
 import type { db as dbInstance } from '../database.js';
+import type { CourseModule } from '../../src/types/index.js';
+import { getErrorMessage } from '../utils/errors.js';
 
 export interface CoursesRouteDeps {
   db: typeof dbInstance;
@@ -32,7 +34,7 @@ export function registerCoursesRoutes(app: express.Express, { db }: CoursesRoute
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
     const allFiles = db.getAllFiles().filter(f => !f.isTrash);
 
-    let modules: any[] = [];
+    let modules: CourseModule[] = [];
 
     if (allSubfolders.length > 0) {
       // Each subfolder is a module
@@ -100,9 +102,9 @@ export function registerCoursesRoutes(app: express.Express, { db }: CoursesRoute
     try {
       const result = db.syncCoursesFromRootFolder();
       res.json(result);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error syncing courses from root folder:', e);
-      res.status(500).json({ error: e.message || 'Erro ao sincronizar cursos e treinamentos' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao sincronizar cursos e treinamentos') });
     }
   });
 

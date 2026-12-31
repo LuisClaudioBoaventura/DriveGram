@@ -142,8 +142,8 @@ export const EpubReader: React.FC<EpubReaderProps> = ({ file }) => {
         rendition.themes.fontSize(`${latestFontSizeRef.current}%`);
 
         // Register active theme and keydown navigation inside every loaded book iframe
-        rendition.hooks.content.register((contents: any) => {
-          const doc = contents.document as Document | undefined;
+        rendition.hooks.content.register((contents: { document?: Document }) => {
+          const doc = contents.document;
           if (doc) {
             if (doc.head) {
               let styleEl = doc.getElementById('drivegram-epub-theme') as HTMLStyleElement | null;
@@ -177,7 +177,7 @@ export const EpubReader: React.FC<EpubReaderProps> = ({ file }) => {
         }
 
         // Relocated event: track and save reading progress
-        rendition.on('relocated', (location: any) => {
+        rendition.on('relocated', (location: { start?: { cfi: string; href: string } }) => {
           if (!isMounted) return;
           if (location && location.start) {
             setCurrentLocation(location.start.cfi);
@@ -209,11 +209,11 @@ export const EpubReader: React.FC<EpubReaderProps> = ({ file }) => {
         }
 
         if (isMounted) setLoading(false);
-      } catch (err: any) {
-        if (err?.name === 'AbortError') return;
+      } catch (err: unknown) {
+        if (err instanceof Error && err.name === 'AbortError') return;
         console.error('Error initializing ePub reader:', err);
         if (isMounted) {
-          setError(err.message || 'Falha ao processar arquivo EPUB.');
+          setError(err instanceof Error && err.message ? err.message : 'Falha ao processar arquivo EPUB.');
           setLoading(false);
         }
       }

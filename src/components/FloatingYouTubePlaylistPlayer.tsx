@@ -176,7 +176,7 @@ export const FloatingYouTubePlaylistPlayer: React.FC<FloatingYouTubePlaylistPlay
 
   // Countdown timer handler for autoplay
   useEffect(() => {
-    let timer: any;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     if (countdown !== null && countdown > 0) {
       timer = setTimeout(() => {
         setCountdown(prev => (prev !== null && prev > 0 ? prev - 1 : null));
@@ -302,7 +302,15 @@ export const FloatingYouTubePlaylistPlayer: React.FC<FloatingYouTubePlaylistPlay
     }
 
     try {
-      const pipWin = await (window as any).documentPictureInPicture.requestWindow({
+      const docPiP = (window as Window & {
+        documentPictureInPicture?: {
+          requestWindow: (options: { width: number; height: number }) => Promise<Window>;
+        };
+      }).documentPictureInPicture;
+      if (!docPiP) {
+        throw new Error('Document Picture-in-Picture não disponível neste navegador.');
+      }
+      const pipWin = await docPiP.requestWindow({
         width: 480,
         height: 340
       });

@@ -296,13 +296,14 @@ export function isPlainSafeKey(key: string): boolean {
   return key !== '__proto__' && key !== 'constructor' && key !== 'prototype';
 }
 
-export function stripDangerousKeys<T extends Record<string, any>>(obj: T, disallowedKeys: string[] = []): Partial<T> {
-  const result: Record<string, any> = {};
+export function stripDangerousKeys<T extends object>(obj: T, disallowedKeys: string[] = []): Partial<T> {
+  const result: Record<string, unknown> = {};
   if (!obj || typeof obj !== 'object') return result as Partial<T>;
-  for (const key of Object.keys(obj)) {
+  const record = obj as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
     if (!isPlainSafeKey(key)) continue;
     if (disallowedKeys.includes(key)) continue;
-    result[key] = obj[key];
+    result[key] = record[key];
   }
   return result as Partial<T>;
 }

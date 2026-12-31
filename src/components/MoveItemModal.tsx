@@ -101,8 +101,8 @@ export const MoveItemModal: React.FC<MoveItemModalProps> = ({
       } else {
         setErrorMsg('Falha ao mover o item. Tente novamente.');
       }
-    } catch (e: any) {
-      setErrorMsg(e?.message || 'Erro inesperado ao mover item');
+    } catch (e: unknown) {
+      setErrorMsg(e instanceof Error && e.message ? e.message : 'Erro inesperado ao mover item');
     } finally {
       setIsSubmitting(false);
     }

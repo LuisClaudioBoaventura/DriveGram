@@ -4,12 +4,14 @@ import type { EventEmitter } from 'events';
 import type express from 'express';
 import type { db as dbInstance } from '../database.js';
 import type { telegramService as telegramServiceInstance } from '../telegram.js';
+import type { ServerUploadProgress } from '../index.js';
+import { getErrorMessage } from '../utils/errors.js';
 
 export interface TelegramRouteDeps {
   db: typeof dbInstance;
   telegramService: typeof telegramServiceInstance;
   telegramEvents: EventEmitter;
-  activeUploadsMap: Map<string, any>;
+  activeUploadsMap: Map<string, ServerUploadProgress>;
   getSafeUploadPath: (fileName: string) => string;
   telegramAuthRateLimiter: express.RequestHandler;
 }
@@ -22,7 +24,7 @@ export function registerTelegramRoutes(
   app.get('/api/telegram/status', (_req, res) => {
     try {
       res.json(telegramService.getAuthState());
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('[Telegram Status Error]', e);
       res.json({
         isConnected: false,
@@ -89,8 +91,8 @@ export function registerTelegramRoutes(
     try {
       const result = await telegramService.performStartupMetadataSync();
       res.json(result);
-    } catch (e: any) {
-      res.status(500).json({ success: false, message: e.message || 'Erro na sincronização ativa de inicialização' });
+    } catch (e: unknown) {
+      res.status(500).json({ success: false, message: getErrorMessage(e, 'Erro na sincronização ativa de inicialização') });
     }
   });
 
@@ -99,8 +101,8 @@ export function registerTelegramRoutes(
       const keepCount = req.body?.keepCount !== undefined ? parseInt(req.body.keepCount, 10) : undefined;
       const result = await telegramService.pruneOldMetadataMessages(keepCount);
       res.json(result);
-    } catch (e: any) {
-      res.status(500).json({ success: false, message: e.message || 'Erro ao limpar backups antigos de metadados' });
+    } catch (e: unknown) {
+      res.status(500).json({ success: false, message: getErrorMessage(e, 'Erro ao limpar backups antigos de metadados') });
     }
   });
 
@@ -109,8 +111,8 @@ export function registerTelegramRoutes(
       const count = parseInt(req.body?.count, 10) || 1;
       db.setMetadataRetentionCount(count);
       res.json({ success: true, metadataRetentionCount: db.getMetadataRetentionCount() });
-    } catch (e: any) {
-      res.status(500).json({ success: false, message: e.message });
+    } catch (e: unknown) {
+      res.status(500).json({ success: false, message: getErrorMessage(e) });
     }
   });
 
@@ -125,8 +127,8 @@ export function registerTelegramRoutes(
       const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 500;
       const result = await telegramService.auditSavedMessages(limit);
       res.json(result);
-    } catch (e: any) {
-      res.status(500).json({ success: false, message: e.message || 'Erro ao realizar auditoria das mensagens salvas' });
+    } catch (e: unknown) {
+      res.status(500).json({ success: false, message: getErrorMessage(e, 'Erro ao realizar auditoria das mensagens salvas') });
     }
   });
 
@@ -134,16 +136,16 @@ export function registerTelegramRoutes(
     try {
       const result = await telegramService.reconcileMissingFiles(req.body);
       res.json(result);
-    } catch (e: any) {
-      res.status(500).json({ success: false, message: e.message || 'Erro ao reconciliar arquivos faltantes' });
+    } catch (e: unknown) {
+      res.status(500).json({ success: false, message: getErrorMessage(e, 'Erro ao reconciliar arquivos faltantes') });
     }
   });
 
   app.get('/api/telegram/manifest-status', (_req, res) => {
     try {
       res.json(telegramService.getManifestSyncProgress());
-    } catch (e: any) {
-      res.status(500).json({ error: e.message });
+    } catch (e: unknown) {
+      res.status(500).json({ error: getErrorMessage(e) });
     }
   });
 
@@ -152,8 +154,9 @@ export function registerTelegramRoutes(
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
-    if (typeof (res as any).flushHeaders === 'function') {
-      (res as any).flushHeaders();
+    const flushableRes = res as express.Response & { flushHeaders?: () => void };
+    if (typeof flushableRes.flushHeaders === 'function') {
+      flushableRes.flushHeaders();
     }
 
     // Enviar heartbeat inicial
@@ -165,13 +168,13 @@ export function registerTelegramRoutes(
       res.write(`data: ${JSON.stringify({ type: 'manifest-progress', ...currentManifestProgress })}\n\n`);
     } catch (_) {}
 
-    const onMetadataUpdated = (data: any) => {
+    const onMetadataUpdated = (data: Record<string, unknown>) => {
       try {
         res.write(`data: ${JSON.stringify({ type: 'metadata-updated', ...data })}\n\n`);
       } catch (_) {}
     };
 
-    const onManifestProgress = (data: any) => {
+    const onManifestProgress = (data: Record<string, unknown>) => {
       try {
         res.write(`data: ${JSON.stringify({ type: 'manifest-progress', ...data })}\n\n`);
       } catch (_) {}
@@ -226,8 +229,8 @@ export function registerTelegramRoutes(
           db.touchFileCachedAt(file.id);
           activeUploadsMap.set(uploadId, { uploadId, fileName: file.name, size: finalSz, transferred: finalSz, progress: 100, speed: 'Concluído', stage: 'completed', stageLabel: 'Arquivo salvo!', updatedAt: Date.now() });
           setTimeout(() => activeUploadsMap.delete(uploadId), 10000);
-        } catch (dlErr: any) {
-          activeUploadsMap.set(uploadId, { uploadId, fileName: file.name, size: expectedSize, transferred: 0, progress: 0, speed: '', stage: 'error', stageLabel: dlErr.message || 'Falha', updatedAt: Date.now() });
+        } catch (dlErr: unknown) {
+          activeUploadsMap.set(uploadId, { uploadId, fileName: file.name, size: expectedSize, transferred: 0, progress: 0, speed: '', stage: 'error', stageLabel: getErrorMessage(dlErr, 'Falha'), updatedAt: Date.now() });
           setTimeout(() => activeUploadsMap.delete(uploadId), 10000);
         }
       } else {
@@ -504,9 +507,9 @@ export function registerTelegramRoutes(
           error: telegramResult.error || 'Erro ao enviar para o Telegram'
         });
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       activeUploadsMap.delete(uploadId);
-      return res.status(500).json({ success: false, error: err.message || 'Erro no envio' });
+      return res.status(500).json({ success: false, error: getErrorMessage(err, 'Erro no envio') });
     }
   });
 }

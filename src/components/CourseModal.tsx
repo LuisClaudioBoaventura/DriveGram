@@ -18,8 +18,8 @@ import { getLibraryEligibleFolders } from '../utils/libraryFolderUtils.js';
 interface CourseModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onCreateCourse: (course: Partial<Course>) => Promise<any>;
-  onCreateCourseFromFolder?: (folderId: string, title?: string, description?: string, category?: string) => Promise<any>;
+  onCreateCourse: (course: Partial<Course>) => Promise<unknown>;
+  onCreateCourseFromFolder?: (folderId: string, title?: string, description?: string, category?: string) => Promise<unknown>;
   availableFolders: FolderItem[];
   availableFiles: DriveItem[];
 }

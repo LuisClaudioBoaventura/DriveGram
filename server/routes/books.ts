@@ -5,6 +5,79 @@ import {
   getOrEstimateAudioDurationString,
   parseDurationStringToSeconds
 } from '../../src/utils/audioDurationUtils.js';
+import { getErrorMessage } from '../utils/errors.js';
+
+interface BookSearchResult {
+  id: string;
+  title: string;
+  subtitle: string;
+  authors: string[];
+  publisher?: string;
+  publishedDate: string;
+  year: string;
+  description: string;
+  pageCount?: number;
+  categories: string[];
+  language: string;
+  coverImage?: string;
+  isbn?: string;
+  previewLink?: string;
+  infoLink?: string;
+  source: 'google_books' | 'open_library';
+}
+
+interface GoogleBooksIndustryId {
+  type?: string;
+  identifier?: string;
+}
+
+interface GoogleBooksVolumeItem {
+  id: string;
+  volumeInfo?: {
+    title?: string;
+    subtitle?: string;
+    authors?: string[];
+    publisher?: string;
+    publishedDate?: string;
+    description?: string;
+    pageCount?: number;
+    categories?: string[];
+    language?: string;
+    industryIdentifiers?: GoogleBooksIndustryId[];
+    imageLinks?: {
+      extraLarge?: string;
+      large?: string;
+      medium?: string;
+      thumbnail?: string;
+      smallThumbnail?: string;
+    };
+    previewLink?: string;
+    infoLink?: string;
+  };
+}
+
+interface GoogleBooksSearchResponse {
+  items?: GoogleBooksVolumeItem[];
+}
+
+interface OpenLibraryDoc {
+  key?: string;
+  title?: string;
+  subtitle?: string;
+  author_name?: string[];
+  publisher?: string[];
+  first_publish_year?: number;
+  first_sentence?: string[];
+  number_of_pages_median?: number;
+  subject?: string[];
+  language?: string[];
+  cover_i?: number;
+  isbn?: string[];
+}
+
+interface OpenLibrarySearchResponse {
+  docs?: OpenLibraryDoc[];
+}
 
 export interface BooksRouteDeps {
   db: typeof dbInstance;
@@ -154,9 +227,9 @@ export function registerBooksRoutes(app: express.Express, { db }: BooksRouteDeps
       });
 
       res.status(201).json(newBook);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error creating book from folder:', e);
-      res.status(500).json({ error: e.message || 'Erro ao criar livro da pasta' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao criar livro da pasta') });
     }
   });
 
@@ -164,9 +237,9 @@ export function registerBooksRoutes(app: express.Express, { db }: BooksRouteDeps
     try {
       const result = db.syncBooksFromRootFolder();
       res.json(result);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error syncing books from root folder:', e);
-      res.status(500).json({ error: e.message || 'Erro ao sincronizar pastas de livros e audiolivros' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao sincronizar pastas de livros e audiolivros') });
     }
   });
 
@@ -191,7 +264,7 @@ export function registerBooksRoutes(app: express.Express, { db }: BooksRouteDeps
         return res.status(400).json({ error: 'Query de busca é obrigatória' });
       }
 
-      let results: any[] = [];
+      let results: BookSearchResult[] = [];
       let isGoogleSuccess = false;
 
       // Strategy 1: Google Books API
@@ -213,13 +286,13 @@ export function registerBooksRoutes(app: express.Express, { db }: BooksRouteDeps
         });
 
         if (response.ok) {
-          const data: any = await response.json();
+          const data = (await response.json()) as GoogleBooksSearchResponse;
           if (data.items && Array.isArray(data.items) && data.items.length > 0) {
             isGoogleSuccess = true;
-            results = data.items.map((item: any) => {
+            results = data.items.map((item): BookSearchResult => {
               const info = item.volumeInfo || {};
               const isbns = info.industryIdentifiers || [];
-              const isbnObj = isbns.find((x: any) => x.type === 'ISBN_13') || isbns.find((x: any) => x.type === 'ISBN_10') || isbns[0];
+              const isbnObj = isbns.find((x) => x.type === 'ISBN_13') || isbns.find((x) => x.type === 'ISBN_10') || isbns[0];
               
               let coverImage = '';
               if (info.imageLinks) {
@@ -255,8 +328,8 @@ export function registerBooksRoutes(app: express.Express, { db }: BooksRouteDeps
             });
           }
         }
-      } catch (gErr: any) {
-        console.warn('[Google Books API] Request failed, trying OpenLibrary fallback:', gErr.message);
+      } catch (gErr: unknown) {
+        console.warn('[Google Books API] Request failed, trying OpenLibrary fallback:', getErrorMessage(gErr));
       }
 
       // Strategy 2: Open Library API (Seamless Fallback if Google is rate limited)
@@ -270,9 +343,9 @@ export function registerBooksRoutes(app: express.Express, { db }: BooksRouteDeps
           });
 
           if (olRes.ok) {
-            const olData: any = await olRes.json();
+            const olData = (await olRes.json()) as OpenLibrarySearchResponse;
             if (olData.docs && Array.isArray(olData.docs) && olData.docs.length > 0) {
-              results = olData.docs.map((doc: any) => {
+              results = olData.docs.map((doc): BookSearchResult => {
                 const coverId = doc.cover_i;
                 const isbn = Array.isArray(doc.isbn) ? doc.isbn[0] : undefined;
                 let coverImage = '';
@@ -301,15 +374,15 @@ export function registerBooksRoutes(app: express.Express, { db }: BooksRouteDeps
               });
             }
           }
-        } catch (olErr: any) {
-          console.warn('[OpenLibrary API] Request failed:', olErr.message);
+        } catch (olErr: unknown) {
+          console.warn('[OpenLibrary API] Request failed:', getErrorMessage(olErr));
         }
       }
 
       res.json({ results });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error in Google Books search route:', error);
-      res.status(500).json({ error: error.message || 'Erro ao buscar livros' });
+      res.status(500).json({ error: getErrorMessage(error, 'Erro ao buscar livros') });
     }
   });
 
@@ -337,10 +410,10 @@ export function registerBooksRoutes(app: express.Express, { db }: BooksRouteDeps
         return res.status(response.status).json({ error: 'Livro não encontrado' });
       }
 
-      const item: any = await response.json();
+      const item = (await response.json()) as GoogleBooksVolumeItem;
       const info = item.volumeInfo || {};
       const isbns = info.industryIdentifiers || [];
-      const isbnObj = isbns.find((x: any) => x.type === 'ISBN_13') || isbns.find((x: any) => x.type === 'ISBN_10') || isbns[0];
+      const isbnObj = isbns.find((x) => x.type === 'ISBN_13') || isbns.find((x) => x.type === 'ISBN_10') || isbns[0];
       
       let coverImage = '';
       if (info.imageLinks) {
@@ -368,9 +441,9 @@ export function registerBooksRoutes(app: express.Express, { db }: BooksRouteDeps
         infoLink: info.infoLink,
         source: 'google_books'
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error fetching Google Books volume details:', error);
-      res.status(500).json({ error: error.message || 'Erro ao carregar detalhes do livro' });
+      res.status(500).json({ error: getErrorMessage(error, 'Erro ao carregar detalhes do livro') });
     }
   });
 }

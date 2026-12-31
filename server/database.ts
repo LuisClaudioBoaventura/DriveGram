@@ -25,7 +25,8 @@ import {
   AdultVideo,
   AdultPerformer,
   AdultVaultSettings,
-  VideoSubtitle, 
+  VideoSubtitle,
+  VideoTimestamp,
   DriveGramSyncManifest, 
   StreamingMode, 
   CacheDurationConfig 
@@ -95,6 +96,15 @@ import {
   renameCategoryInList,
   removeCategoryFromList,
 } from './db/categoryHelpers.js';
+import { getErrorMessage } from './utils/errors.js';
+
+function getErrorCode(error: unknown): string | undefined {
+  if (error && typeof error === 'object' && 'code' in error) {
+    const code = (error as { code?: unknown }).code;
+    return typeof code === 'string' ? code : undefined;
+  }
+  return undefined;
+}
 
 export type { DatabaseSchema };
 export { fixUtf8Encoding, deepSanitizeUtf8, normalizeFolderName };
@@ -385,7 +395,9 @@ class Database {
 
     if (!this.data.files) this.data.files = [];
     if (!this.data.videos) this.data.videos = [];
-    if (!this.data.settings) (this.data as any).settings = {};
+    if (!this.data.settings) {
+      this.data.settings = { theme: 'dark', autoSyncTelegram: false, streamingMode: 'cloud_direct' };
+    }
     if (!this.data.settings.deletedFileIds) this.data.settings.deletedFileIds = [];
 
     // 1. Agrupar arquivos idênticos por pasta, nome em minúsculas e tamanho
@@ -549,8 +561,8 @@ class Database {
           }
         }
       }
-    } catch (dirErr: any) {
-      console.warn('[DriveGram Deduplication] Não foi possível limpar pasta uploads:', dirErr.message);
+    } catch (dirErr: unknown) {
+      console.warn('[DriveGram Deduplication] Não foi possível limpar pasta uploads:', getErrorMessage(dirErr));
     }
 
     if (removedFiles > 0 || removedVideos > 0 || bytesFreed > 0) {
@@ -667,8 +679,8 @@ class Database {
         fs.promises
           .writeFile(tempBackupFile, payload, 'utf-8')
           .then(() => fs.promises.rename(tempBackupFile, backupFile))
-          .catch((err: any) => {
-            console.warn('[DriveGram Auto-Backup] Erro ao gravar snapshot local:', err?.message || err);
+          .catch((err: unknown) => {
+            console.warn('[DriveGram Auto-Backup] Erro ao gravar snapshot local:', getErrorMessage(err, String(err)));
             fs.promises.unlink(tempBackupFile).catch(() => {});
           })
           .finally(() => {
@@ -679,8 +691,8 @@ class Database {
       if (triggerCloudCallback && this.cloudBackupCallback) {
         this.cloudBackupCallback();
       }
-    } catch (err: any) {
-      console.warn('[DriveGram Auto-Backup] Erro ao gravar snapshot local:', err?.message || err);
+    } catch (err: unknown) {
+      console.warn('[DriveGram Auto-Backup] Erro ao gravar snapshot local:', getErrorMessage(err, String(err)));
     }
   }
 
@@ -703,8 +715,9 @@ class Database {
           fs.renameSync(tempFile, DB_FILE);
           renamed = true;
           break;
-        } catch (renameErr: any) {
-          if (renameErr?.code !== 'EPERM' && renameErr?.code !== 'EBUSY' && renameErr?.code !== 'EACCES') {
+        } catch (renameErr: unknown) {
+          const code = getErrorCode(renameErr);
+          if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') {
             throw renameErr;
           }
           // Breve pausa caso o Windows Defender ou indexador esteja inspecionando drivegram_data.json
@@ -726,8 +739,8 @@ class Database {
         // Debounce do snapshot local para evitar duplicar JSON.stringify de bancos grandes em lote
         this.scheduleLocalSnapshot();
       }
-    } catch (e: any) {
-      console.error('[DriveGram Database] Erro ao salvar banco JSON:', e?.message || e);
+    } catch (e: unknown) {
+      console.error('[DriveGram Database] Erro ao salvar banco JSON:', getErrorMessage(e, String(e)));
     } finally {
       try {
         if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
@@ -1396,7 +1409,7 @@ class Database {
       ...mod,
       lessons: (mod.lessons || []).map(l => ({
         ...l,
-        timestamps: (l.timestamps || []).sort((a: any, b: any) => (a.seconds || 0) - (b.seconds || 0))
+        timestamps: (l.timestamps || []).sort((a: VideoTimestamp, b: VideoTimestamp) => (a.seconds || 0) - (b.seconds || 0))
       }))
     }));
 
@@ -1515,7 +1528,7 @@ class Database {
     // Ensure all chapters' timestamps are sorted sequentially
     let sanitizedChapters = (book.chapters || []).map(ch => ({
       ...ch,
-      timestamps: (ch.timestamps || []).sort((a: any, b: any) => (a.seconds || 0) - (b.seconds || 0))
+      timestamps: (ch.timestamps || []).sort((a: VideoTimestamp, b: VideoTimestamp) => (a.seconds || 0) - (b.seconds || 0))
     }));
     if (sanitizedChapters.length > 1) {
       sanitizedChapters.sort((a, b) => (a.title || '').localeCompare(b.title || '', undefined, { numeric: true, sensitivity: 'base' }));
@@ -1818,7 +1831,7 @@ class Database {
       coverImage: videoData.coverImage,
       fileId: videoData.fileId,
       folderId: videoData.folderId,
-      timestamps: (videoData.timestamps || []).sort((a: any, b: any) => (a.seconds || 0) - (b.seconds || 0)),
+      timestamps: (videoData.timestamps || []).sort((a: VideoTimestamp, b: VideoTimestamp) => (a.seconds || 0) - (b.seconds || 0)),
       subtitles: videoData.subtitles || [],
       lastPositionSeconds: videoData.lastPositionSeconds || 0,
       isCompleted: videoData.isCompleted || false,
@@ -2005,7 +2018,7 @@ class Database {
       coverImage: normalizedCover,
       fileId: videoData.fileId,
       folderId: videoData.folderId,
-      timestamps: (videoData.timestamps || []).sort((a: any, b: any) => (a.seconds || 0) - (b.seconds || 0)),
+      timestamps: (videoData.timestamps || []).sort((a: VideoTimestamp, b: VideoTimestamp) => (a.seconds || 0) - (b.seconds || 0)),
       subtitles: videoData.subtitles || [],
       lastPositionSeconds: videoData.lastPositionSeconds || 0,
       isCompleted: videoData.isCompleted || false,
@@ -2176,7 +2189,7 @@ class Database {
       coverImage: recipeData.coverImage || 'https://images.unsplash.com/photo-1504674900247-0877df9cc836?w=800&auto=format&fit=crop&q=60',
       fileId: recipeData.fileId,
       folderId: recipeData.folderId,
-      timestamps: (recipeData.timestamps || []).sort((a: any, b: any) => (a.seconds || 0) - (b.seconds || 0)),
+      timestamps: (recipeData.timestamps || []).sort((a: VideoTimestamp, b: VideoTimestamp) => (a.seconds || 0) - (b.seconds || 0)),
       subtitles: recipeData.subtitles || [],
       lastPositionSeconds: recipeData.lastPositionSeconds || 0,
       isCompleted: recipeData.isCompleted || false,

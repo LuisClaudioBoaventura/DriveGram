@@ -4,6 +4,41 @@ import { isTauriPlatform, resolveApiUrl } from './mobileBridge.js';
 export const CURRENT_APP_VERSION = '1.36.2';
 export const GITHUB_REPO = 'LuisClaudioBoaventura/DriveGram';
 
+interface TauriDownloadEvent {
+  event: string;
+  data?: {
+    contentLength?: number;
+    chunkLength?: number;
+  };
+}
+
+export interface TauriUpdateHandle {
+  available?: boolean;
+  version?: string;
+  body?: string;
+  date?: string;
+  downloadAndInstall: (onEvent?: (event: TauriDownloadEvent) => void) => Promise<void>;
+}
+
+interface GitHubReleaseAsset {
+  name?: string;
+  browser_download_url?: string;
+}
+
+interface GitHubRelease {
+  tag_name?: string;
+  body?: string;
+  published_at?: string;
+  html_url?: string;
+  assets?: GitHubReleaseAsset[];
+}
+
+interface AndroidBridgeWindow extends Window {
+  DriveGramAndroidBridge?: {
+    downloadAndInstallApk?: (apkUrl: string, versionName: string) => void;
+  };
+}
+
 export interface UpdateInfo {
   available: boolean;
   currentVersion: string;
@@ -13,13 +48,13 @@ export interface UpdateInfo {
   releaseUrl?: string;
   apkDownloadUrl?: string;
   windowsDownloadUrl?: string;
-  tauriUpdateObj?: any;
+  tauriUpdateObj?: TauriUpdateHandle;
 }
 
 export function isAndroidNative(): boolean {
   if (typeof window === 'undefined') return false;
   return (
-    Boolean((window as any).DriveGramAndroidBridge) ||
+    Boolean((window as AndroidBridgeWindow).DriveGramAndroidBridge) ||
     Capacitor.getPlatform() === 'android' ||
     navigator.userAgent.toLowerCase().includes('android')
   );
@@ -100,14 +135,14 @@ export async function checkForAppUpdates(): Promise<UpdateInfo> {
     const data = await response.json();
 
     if (isAndroid) {
-      const releases: any[] = Array.isArray(data) ? data : [data];
-      let matchedRelease: any = null;
-      let matchedApkAsset: any = null;
+      const releases: GitHubRelease[] = Array.isArray(data) ? data : [data];
+      let matchedRelease: GitHubRelease | null = null;
+      let matchedApkAsset: GitHubReleaseAsset | null = null;
 
       for (const rel of releases) {
         if (Array.isArray(rel.assets)) {
           const apk = rel.assets.find(
-            (a: any) =>
+            (a) =>
               typeof a.name === 'string' &&
               a.name.endsWith('.apk') &&
               Boolean(a.browser_download_url)
@@ -136,7 +171,7 @@ export async function checkForAppUpdates(): Promise<UpdateInfo> {
     }
 
     // Desktop / Web flow
-    const latestRelease = data;
+    const latestRelease = data as GitHubRelease;
     const latestTag = (latestRelease.tag_name || '').replace(/^v/i, '');
     result.latestVersion = latestTag || CURRENT_APP_VERSION;
     result.releaseNotes = latestRelease.body || '';
@@ -146,14 +181,14 @@ export async function checkForAppUpdates(): Promise<UpdateInfo> {
     // Find direct asset URLs
     if (Array.isArray(latestRelease.assets)) {
       const apkAsset = latestRelease.assets.find(
-        (a: any) => a.name?.endsWith('.apk') || a.browser_download_url?.endsWith('.apk')
+        (a) => a.name?.endsWith('.apk') || a.browser_download_url?.endsWith('.apk')
       );
       if (apkAsset) {
         result.apkDownloadUrl = apkAsset.browser_download_url;
       }
 
       const exeAsset = latestRelease.assets.find(
-        (a: any) =>
+        (a) =>
           typeof a.name === 'string' &&
           (a.name.endsWith('.exe') || a.name.includes('-setup.exe') || a.name.includes('setup.exe')) &&
           !a.name.endsWith('.sig')
@@ -177,7 +212,7 @@ export async function checkForAppUpdates(): Promise<UpdateInfo> {
  * Downloads and installs the update on PC (Tauri)
  */
 export async function installTauriDesktopUpdate(
-  updateObj: any,
+  updateObj: TauriUpdateHandle | null | undefined,
   onProgress?: (downloaded: number, total: number) => void
 ): Promise<void> {
   if (!updateObj) {
@@ -188,7 +223,7 @@ export async function installTauriDesktopUpdate(
   let totalBytes = 0;
 
   // Faz o download do update (sem instalar ainda)
-  await updateObj.downloadAndInstall((event: any) => {
+  await updateObj.downloadAndInstall((event: TauriDownloadEvent) => {
     if (event.event === 'Started') {
       totalBytes = event.data?.contentLength || 0;
     } else if (event.event === 'Progress') {
@@ -255,8 +290,9 @@ export function installAndroidUpdate(apkUrl: string, versionName: string): void 
     console.error('[Updater] Blocked untrusted Android APK update URL:', apkUrl);
     return;
   }
-  if (typeof window !== 'undefined' && (window as any).DriveGramAndroidBridge?.downloadAndInstallApk) {
-    (window as any).DriveGramAndroidBridge.downloadAndInstallApk(apkUrl, versionName);
+  const androidBridge = typeof window !== 'undefined' ? (window as AndroidBridgeWindow).DriveGramAndroidBridge : undefined;
+  if (androidBridge?.downloadAndInstallApk) {
+    androidBridge.downloadAndInstallApk(apkUrl, versionName);
     return;
   }
 

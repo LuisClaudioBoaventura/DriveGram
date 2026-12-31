@@ -242,7 +242,7 @@ const PerformerModalInner: React.FC<PerformerModalProps> = ({
                 </label>
                 <select
                   value={gender}
-                  onChange={(e) => setGender(e.target.value as any)}
+                  onChange={(e) => setGender(e.target.value as 'female' | 'male' | 'trans' | 'other')}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-drive-darkBg text-xs font-medium focus:ring-2 focus:ring-rose-500 focus:outline-none"
                 >
                   <option value="female">Feminino (Atriz/Modelo)</option>

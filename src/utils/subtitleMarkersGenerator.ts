@@ -100,7 +100,7 @@ export async function fetchAndParseSubtitle(subtitleUrl: string): Promise<Subtit
     if (!res.ok) throw new Error(`Falha ao carregar legenda: HTTP ${res.status}`);
     const text = await res.text();
     return parseSubtitleContent(text);
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('[SubtitleMarkers] Error fetching/parsing subtitle:', err);
     throw err;
   }

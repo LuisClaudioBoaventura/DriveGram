@@ -21,6 +21,16 @@ import {
 import { isYouTubeVideoUrl, saveYouTubeVideoToTelegram, YouTubeSaveProgress } from '../utils/youtubeTelegramSave.js';
 import { captureVideoMidFrame } from '../utils/videoFrameCapture.js';
 
+interface TauriWindow extends Window {
+  __TAURI_INTERNALS__?: unknown;
+  __TAURI__?: unknown;
+}
+
+const isPersonalVideoLike = (v: MovieVideo): boolean => {
+  const candidate = v as MovieVideo & { date?: unknown; people?: unknown; location?: unknown };
+  return Boolean(candidate.date || candidate.people || candidate.location);
+};
+
 interface VideoPlayerViewProps {
   video: MovieVideo;
   allFiles: DriveItem[];
@@ -121,8 +131,8 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
       }
       setExternalPlayerFeedback('✅ Vídeo salvo no seu Telegram!');
       setTimeout(() => setExternalPlayerFeedback(null), 5000);
-    } catch (err: any) {
-      setExternalPlayerFeedback(err?.message || 'Erro ao salvar vídeo no Telegram.');
+    } catch (err: unknown) {
+      setExternalPlayerFeedback(err instanceof Error && err.message ? err.message : 'Erro ao salvar vídeo no Telegram.');
       setTimeout(() => setExternalPlayerFeedback(null), 6000);
     } finally {
       setSavingToTelegram(null);
@@ -159,7 +169,8 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
 
     // 1. If running under Tauri desktop
     try {
-      if ((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__) {
+      const win = window as TauriWindow;
+      if (win.__TAURI_INTERNALS__ || win.__TAURI__) {
         const { invoke } = await import('@tauri-apps/api/core');
         await invoke('open_in_external_player', { url: streamUrl, title });
         setExternalPlayerFeedback('✅ Aberto no VLC / Player do Sistema!');
@@ -513,7 +524,7 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
       await onUpdateVideo(updatedVideo);
     } else {
       try {
-        const isPersonal = Boolean((video as any).date || (video as any).people || (video as any).location);
+        const isPersonal = isPersonalVideoLike(video);
         const endpoint = isPersonal ? `/api/personal-videos/${video.id}` : `/api/videos/${video.id}`;
         await fetch(endpoint, {
           method: 'PUT',
@@ -539,7 +550,7 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
       await onUpdateVideo(updatedVideo);
     } else {
       try {
-        const isPersonal = Boolean((video as any).date || (video as any).people || (video as any).location);
+        const isPersonal = isPersonalVideoLike(video);
         const endpoint = isPersonal ? `/api/personal-videos/${video.id}` : `/api/videos/${video.id}`;
         await fetch(endpoint, {
           method: 'PUT',
@@ -563,7 +574,7 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
       await onUpdateVideo(updatedVideo);
     } else {
       try {
-        const isPersonal = Boolean((video as any).date || (video as any).people || (video as any).location);
+        const isPersonal = isPersonalVideoLike(video);
         const endpoint = isPersonal ? `/api/personal-videos/${video.id}` : `/api/videos/${video.id}`;
         await fetch(endpoint, {
           method: 'PUT',

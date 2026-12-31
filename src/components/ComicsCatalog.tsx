@@ -113,7 +113,7 @@ export const ComicsCatalog: React.FC<ComicsCatalogProps> = ({
       } else {
         onShowToast?.('✅ Catálogo já está 100% atualizado com o Drive!', 'success');
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Erro ao sincronizar pastas de HQs e Mangás:', err);
       onShowToast?.('Erro ao sincronizar pastas de HQs e Mangás.', 'error');
     } finally {

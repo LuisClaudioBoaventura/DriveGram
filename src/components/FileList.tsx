@@ -42,7 +42,7 @@ interface FileListProps {
   onEmptyTrash?: () => void;
   onMoveItem?: (id: string, isFolder: boolean, targetParentId: string | null) => Promise<boolean>;
   onUploadToFolder?: (files: FileList | File[] | { file: File; relativePath?: string }[], targetFolderId: string) => Promise<void>;
-  onRetryUploadTelegram?: (fileId: string) => Promise<any> | void;
+  onRetryUploadTelegram?: (fileId: string) => Promise<unknown> | void;
   retryingFileIds?: string[];
   onOpenMoveModal?: (item: DriveItem | FolderItem, isFolder: boolean) => void;
 }

@@ -56,13 +56,17 @@ interface YouTubeParsedResult {
   videos: YouTubeVideoItem[];
 }
 
+interface TaskTracker {
+  finish: (success: boolean, errorMsg?: string) => void;
+}
+
 interface YouTubeImportModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialType?: YouTubeTargetType;
   allFolders?: FolderItem[];
-  onImportSuccess?: (result: { targetType: YouTubeTargetType; item: any }) => void;
-  onTrackTask?: (uploadId: string, fileName: string, initialStageLabel?: string, initialSize?: number) => any;
+  onImportSuccess?: (result: { targetType: YouTubeTargetType; item: unknown }) => void;
+  onTrackTask?: (uploadId: string, fileName: string, initialStageLabel?: string, initialSize?: number) => TaskTracker;
 }
 
 export const YouTubeImportModal: React.FC<YouTubeImportModalProps> = ({
@@ -193,8 +197,8 @@ export const YouTubeImportModal: React.FC<YouTubeImportModalProps> = ({
       // Pre-select all videos
       const allIds = new Set(data.videos.map(v => v.id));
       setSelectedVideoIds(allIds);
-    } catch (err: any) {
-      setParseError(err.message || 'Não foi possível carregar as informações do link.');
+    } catch (err: unknown) {
+      setParseError(err instanceof Error && err.message ? err.message : 'Não foi possível carregar as informações do link.');
     } finally {
       setIsParsing(false);
     }
@@ -243,7 +247,7 @@ export const YouTubeImportModal: React.FC<YouTubeImportModalProps> = ({
     setImportProgress('1/3 • Obtendo metadados e miniaturas...');
     setImportPercentage(15);
 
-    let tracker: any = null;
+    let tracker: TaskTracker | null = null;
     if (onTrackTask) {
       tracker = onTrackTask(uploadId, `[YouTube] ${targetTitle}`, '1/3 • Obtendo metadados e miniaturas...', selectedVideos.length);
     }
@@ -298,11 +302,12 @@ export const YouTubeImportModal: React.FC<YouTubeImportModalProps> = ({
           onImportSuccess(result);
         }
       }, 700);
-    } catch (err: any) {
+    } catch (err: unknown) {
       clearInterval(pollTimer);
       setIsImporting(false);
-      if (tracker?.finish) tracker.finish(false, err.message);
-      setParseError(err.message || 'Falha ao salvar os itens no banco de dados.');
+      const errMessage = err instanceof Error && err.message ? err.message : 'Falha ao salvar os itens no banco de dados.';
+      if (tracker?.finish) tracker.finish(false, errMessage);
+      setParseError(errMessage);
     }
   };
 

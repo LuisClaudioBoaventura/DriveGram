@@ -75,7 +75,7 @@ export const RecipesCatalog: React.FC<RecipesCatalogProps> = ({
       } else {
         onShowToast?.('✅ Biblioteca de receitas já está 100% atualizada com o Drive!', 'success');
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Erro ao sincronizar pastas de receitas:', err);
       onShowToast?.('Erro ao sincronizar pasta Receitas.', 'error');
     } finally {

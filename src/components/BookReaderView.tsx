@@ -191,7 +191,7 @@ export const BookReaderView: React.FC<BookReaderViewProps> = ({
 
   // Sleep timer interval
   useEffect(() => {
-    let interval: any;
+    let interval: ReturnType<typeof setInterval> | undefined;
     if (sleepTimerRemainingSeconds !== null && sleepTimerRemainingSeconds > 0) {
       interval = setInterval(() => {
         setSleepTimerRemainingSeconds(prev => {

@@ -59,7 +59,7 @@ export const EditBookModal: React.FC<EditBookModalProps> = ({
     if (book) {
       setTitle(book.title || '');
       setAuthor(book.author || '');
-      setNarrationType((book.narrationType as any) || 'Humana');
+      setNarrationType(book.narrationType === 'Artificial' ? 'Artificial' : 'Humana');
       setNarrator(book.narrator || '');
       setVersion(book.version || 'Estúdio de áudio');
       setTotalDuration(book.totalDuration || '');
@@ -210,7 +210,7 @@ export const EditBookModal: React.FC<EditBookModalProps> = ({
               </label>
               <select
                 value={narrationType}
-                onChange={(e) => setNarrationType(e.target.value as any)}
+                onChange={(e) => setNarrationType(e.target.value as 'Humana' | 'Artificial')}
                 className="w-full px-3.5 py-2 text-xs rounded-xl bg-black text-white border border-gray-800 focus:outline-none focus:ring-2 focus:ring-purple-500"
               >
                 <option value="Humana" className="bg-black text-white">🎙️ Narração Humana</option>

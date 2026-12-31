@@ -46,7 +46,7 @@ import {
   Loader2,
   CloudUpload
 } from 'lucide-react';
-import { Course, Lesson, CourseModule, DriveItem, VideoTimestamp, VideoSubtitle } from '../types/index.js';
+import { Course, Lesson, CourseModule, DriveItem, FolderItem, VideoTimestamp, VideoSubtitle } from '../types/index.js';
 import { VideoDownloadModal } from './VideoDownloadModal.js';
 import { GenerateMarkersModal } from './GenerateMarkersModal.js';
 import { isYouTubeVideoUrl, saveYouTubeVideoToTelegram, YouTubeSaveProgress } from '../utils/youtubeTelegramSave.js';
@@ -257,16 +257,17 @@ export const CourseView: React.FC<CourseViewProps> = ({
       );
 
       if (result.course && onUpdateCourse) {
-        await onUpdateCourse(result.course);
-        const updatedLesson = result.course.modules
-          ?.flatMap((m: any) => m.lessons || [])
-          .find((l: any) => l.id === lesson.id);
+        const courseData = result.course as Course;
+        await onUpdateCourse(courseData);
+        const updatedLesson = courseData.modules
+          ?.flatMap((m: CourseModule) => m.lessons || [])
+          .find((l: Lesson) => l.id === lesson.id);
         if (updatedLesson && activeLesson?.id === lesson.id) {
           onSelectLesson(updatedLesson);
         }
       }
-    } catch (err: any) {
-      setYtSaveError(err?.message || 'Erro ao salvar aula no Telegram.');
+    } catch (err: unknown) {
+      setYtSaveError(err instanceof Error && err.message ? err.message : 'Erro ao salvar aula no Telegram.');
       setTimeout(() => setYtSaveError(null), 6000);
     } finally {
       setSavingLessonMap(prev => {
@@ -376,7 +377,7 @@ export const CourseView: React.FC<CourseViewProps> = ({
 
   // Autoplay countdown timer
   useEffect(() => {
-    let timer: any;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     if (countdown !== null && countdown > 0) {
       timer = setTimeout(() => {
         setCountdown(countdown - 1);
@@ -664,7 +665,7 @@ export const CourseView: React.FC<CourseViewProps> = ({
     let materialsFolderId = course.folderId || null;
     try {
       const foldersRes = await fetch('/api/folders?all=true');
-      const allFolders: any[] = await foldersRes.json();
+      const allFolders: FolderItem[] = await foldersRes.json();
       
       let matFolder = allFolders.find(f => 
         (f.parentId === course.folderId || (!course.folderId && !f.parentId)) && 
@@ -681,9 +682,11 @@ export const CourseView: React.FC<CourseViewProps> = ({
             color: '#ea4335'
           })
         });
-        matFolder = await createRes.json();
+        matFolder = (await createRes.json()) as FolderItem;
       }
-      materialsFolderId = matFolder.id;
+      if (matFolder?.id) {
+        materialsFolderId = matFolder.id;
+      }
     } catch (e) {}
 
     // 2. Upload file and attach to lesson materials

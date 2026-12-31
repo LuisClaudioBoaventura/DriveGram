@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import type express from 'express';
 import type { db as dbInstance } from '../database.js';
+import { getErrorMessage } from '../utils/errors.js';
 
 const ADULT_VAULT_SESSION_TTL_MS = 30 * 60 * 1000; // 30 min (sliding)
 const ADULT_VAULT_COOKIE_NAME = 'drivegram_vault_session';
@@ -259,9 +260,9 @@ export function registerAdultVaultRoutes(app: express.Express, { db, authRateLim
       });
 
       res.status(201).json(createdVideos);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error creating adult videos from folder:', e);
-      res.status(500).json({ error: e.message || 'Erro ao criar vídeos da pasta' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao criar vídeos da pasta') });
     }
   });
 
@@ -269,9 +270,9 @@ export function registerAdultVaultRoutes(app: express.Express, { db, authRateLim
     try {
       const result = db.syncAdultVideosFromRootFolder();
       res.json(result);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error syncing adult videos from root folder:', e);
-      res.status(500).json({ error: e.message || 'Erro ao sincronizar pastas do Red Locker' });
+      res.status(500).json({ error: getErrorMessage(e, 'Erro ao sincronizar pastas do Red Locker') });
     }
   });
 

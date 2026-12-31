@@ -13,12 +13,13 @@ export async function getFilesFromDataTransfer(
 
   const results: Array<{ file: File; relativePath?: string }> = [];
 
-  const traverseFileTree = async (entry: any, currentPath = ''): Promise<void> => {
+  const traverseFileTree = async (entry: FileSystemEntry | null, currentPath = ''): Promise<void> => {
     if (!entry) return;
 
     if (entry.isFile) {
+      const fileEntry = entry as FileSystemFileEntry;
       return new Promise<void>((resolve) => {
-        entry.file((file: File) => {
+        fileEntry.file((file: File) => {
           results.push({
             file,
             relativePath: currentPath ? `${currentPath}/${file.name}` : file.name
@@ -27,10 +28,11 @@ export async function getFilesFromDataTransfer(
         }, () => resolve());
       });
     } else if (entry.isDirectory) {
-      const dirReader = entry.createReader();
+      const dirEntry = entry as FileSystemDirectoryEntry;
+      const dirReader = dirEntry.createReader();
       const readEntries = async (): Promise<void> => {
         return new Promise<void>((resolve) => {
-          dirReader.readEntries(async (entries: any[]) => {
+          dirReader.readEntries(async (entries: FileSystemEntry[]) => {
             if (entries.length === 0) {
               resolve();
             } else {
@@ -53,7 +55,7 @@ export async function getFilesFromDataTransfer(
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (item.kind === 'file') {
-      const entry = (item as any).webkitGetAsEntry ? (item as any).webkitGetAsEntry() : null;
+      const entry = typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null;
       if (entry) {
         entryPromises.push(traverseFileTree(entry));
       } else {

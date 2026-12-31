@@ -114,7 +114,8 @@ let sharedAudioContext: AudioContext | null = null;
 
 function getOrCreateAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
-  const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+  const win = window as Window & { webkitAudioContext?: typeof AudioContext };
+  const AudioContextClass = window.AudioContext || win.webkitAudioContext;
   if (!AudioContextClass) return null;
   if (!sharedAudioContext || sharedAudioContext.state === 'closed') {
     sharedAudioContext = new AudioContextClass();

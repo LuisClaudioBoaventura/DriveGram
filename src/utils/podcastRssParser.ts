@@ -145,7 +145,23 @@ export function parsePodcastRssXmlString(xmlText: string): ParsedPodcastRss {
   };
 }
 
-export async function fetchAndParsePodcastRss(url: string, signal?: AbortSignal): Promise<{ podcast: any; episodes: any[] }> {
+export interface ParsedPodcastInfo {
+  id: string;
+  title: string;
+  artist: string;
+  host: string;
+  coverImage: string;
+  genre: string;
+  category: string;
+  description?: string;
+  feedUrl?: string;
+  trackCount: number;
+}
+
+export async function fetchAndParsePodcastRss(
+  url: string,
+  signal?: AbortSignal
+): Promise<{ podcast: ParsedPodcastInfo; episodes: ParsedPodcastRss['episodes'] }> {
   // Strategy 1: Call local Express backend API
   try {
     const res = await fetch('/api/podcasts/parse-rss', {
@@ -161,8 +177,8 @@ export async function fetchAndParsePodcastRss(url: string, signal?: AbortSignal)
         return data;
       }
     }
-  } catch (e: any) {
-    if (e.name === 'AbortError') throw e;
+  } catch (e: unknown) {
+    if (e instanceof Error && e.name === 'AbortError') throw e;
   }
 
   // Strategy 2: CORS Proxy Fallbacks (avoids direct fetch CORS errors)
@@ -185,8 +201,8 @@ export async function fetchAndParsePodcastRss(url: string, signal?: AbortSignal)
           break;
         }
       }
-    } catch (e: any) {
-      if (e.name === 'AbortError') throw e;
+    } catch (e: unknown) {
+      if (e instanceof Error && e.name === 'AbortError') throw e;
     }
   }
 
@@ -197,8 +213,8 @@ export async function fetchAndParsePodcastRss(url: string, signal?: AbortSignal)
       if (directRes.ok) {
         xmlText = await directRes.text();
       }
-    } catch (e: any) {
-      if (e.name === 'AbortError') throw e;
+    } catch (e: unknown) {
+      if (e instanceof Error && e.name === 'AbortError') throw e;
     }
   }
 

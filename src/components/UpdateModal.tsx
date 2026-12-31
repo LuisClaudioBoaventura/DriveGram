@@ -108,9 +108,9 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         await openExternalUrl(targetUrl);
       }
       setIsUpdating(false);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[UpdateModal] Update error:', err);
-      setErrorMsg(err?.message || 'Falha ao processar atualização.');
+      setErrorMsg(err instanceof Error && err.message ? err.message : 'Falha ao processar atualização.');
       setIsUpdating(false);
     }
   };

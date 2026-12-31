@@ -61,6 +61,10 @@ import {
   formatEpisodeDescription,
 } from '../utils/audioEpisodeUtils.js';
 
+interface TaskTracker {
+  finish: (success: boolean, errorMsg?: string) => void;
+}
+
 interface AudioStudioViewProps {
   audioShow: AudioShow;
   allFiles: DriveItem[];
@@ -71,9 +75,9 @@ interface AudioStudioViewProps {
   onUpdateTrackProgress: (trackId: string, seconds: number, isCompleted?: boolean) => Promise<void>;
   onOpenEditModal?: () => void;
   initialTrackIndex?: number;
-  onRefreshSinglePodcast?: (showId: string) => Promise<{ success: boolean; newEpisodesCount: number; show?: any }>;
+  onRefreshSinglePodcast?: (showId: string) => Promise<{ success: boolean; newEpisodesCount: number; show?: AudioShow }>;
   onMinimizeToFloating?: () => void;
-  onTrackTask?: (uploadId: string, fileName: string, initialStageLabel?: string, initialSize?: number) => any;
+  onTrackTask?: (uploadId: string, fileName: string, initialStageLabel?: string, initialSize?: number) => TaskTracker;
   // Global Audio Playback bindings
   isPlaying?: boolean;
   currentTime?: number;
@@ -624,7 +628,7 @@ export const AudioStudioView: React.FC<AudioStudioViewProps> = ({
     setBackingUpTrackIds(prev => [...prev, track.id]);
     setBackupSuccessMessage(null);
 
-    let tracker: any = null;
+    let tracker: TaskTracker | null = null;
     if (onTrackTask) {
       tracker = onTrackTask(uploadId, `${cleanTitle}.mp3`, '1/2 • Conectando ao servidor do podcast...');
     }
@@ -670,10 +674,10 @@ export const AudioStudioView: React.FC<AudioStudioViewProps> = ({
         }
         alert(err.error || 'Erro ao realizar backup no Telegram. Verifique se o servidor backend está em execução.');
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error backing up to Telegram:', e);
       if (tracker?.finish) {
-        tracker.finish(false, e?.message || 'Falha na conexão');
+        tracker.finish(false, e instanceof Error && e.message ? e.message : 'Falha na conexão');
       }
       alert('Falha ao conectar com o serviço de backup.');
     } finally {

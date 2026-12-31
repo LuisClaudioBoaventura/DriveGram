@@ -57,11 +57,11 @@ export async function searchOmdbMovies(params: OmdbSearchParams): Promise<{
       totalResults: data.totalResults || 0,
       error: data.error
     };
-  } catch (error: any) {
+  } catch (error: unknown) {
     return {
       results: [],
       totalResults: 0,
-      error: error.message || 'Falha na conexão com o serviço OMDb'
+      error: (error instanceof Error ? error.message : String(error)) || 'Falha na conexão com o serviço OMDb'
     };
   }
 }
@@ -86,10 +86,10 @@ export async function getOmdbMovieDetails(params: OmdbMovieParams): Promise<{
 
     const data: OMDbMovieDetail = await res.json();
     return { movie: data };
-  } catch (error: any) {
+  } catch (error: unknown) {
     return {
       movie: null,
-      error: error.message || 'Falha ao buscar detalhes do filme'
+      error: (error instanceof Error ? error.message : String(error)) || 'Falha ao buscar detalhes do filme'
     };
   }
 }

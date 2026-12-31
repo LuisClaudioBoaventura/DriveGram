@@ -43,7 +43,7 @@ import {
   Cloud,
   Loader2
 } from 'lucide-react';
-import { SeriesShow, SeriesEpisode, DriveItem } from '../types/index.js';
+import { SeriesShow, SeriesSeason, SeriesEpisode, DriveItem } from '../types/index.js';
 import { VideoDownloadModal } from './VideoDownloadModal.js';
 import { CastModal } from './CastModal.js';
 import { isYouTubeVideoUrl, saveYouTubeVideoToTelegram, YouTubeSaveProgress } from '../utils/youtubeTelegramSave.js';
@@ -366,7 +366,7 @@ export const SeriesStudioView: React.FC<SeriesStudioViewProps> = ({
 
   // Countdown timer handler for autoplay
   useEffect(() => {
-    let timer: any;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     if (countdown !== null && countdown > 0) {
       timer = setTimeout(() => {
         setCountdown(prev => (prev !== null && prev > 0 ? prev - 1 : null));
@@ -497,18 +497,19 @@ export const SeriesStudioView: React.FC<SeriesStudioViewProps> = ({
       );
 
       if (result.series) {
-        onUpdateSeries(result.series);
+        const seriesData = result.series as SeriesShow;
+        onUpdateSeries(seriesData);
         if (playingEpisode?.id === ep.id) {
-          const updatedEp = result.series.seasons
-            ?.flatMap((s: any) => s.episodes || [])
-            .find((e: any) => e.id === ep.id);
+          const updatedEp = seriesData.seasons
+            ?.flatMap((s: SeriesSeason) => s.episodes || [])
+            .find((e: SeriesEpisode) => e.id === ep.id);
           if (updatedEp) setPlayingEpisode(updatedEp);
         }
       }
       setSyncFeedback({ type: 'success', message: `✅ "${ep.title}" salvo no seu Telegram!` });
       setTimeout(() => setSyncFeedback(null), 5000);
-    } catch (err: any) {
-      setSyncFeedback({ type: 'error', message: err?.message || 'Erro ao salvar vídeo no Telegram.' });
+    } catch (err: unknown) {
+      setSyncFeedback({ type: 'error', message: err instanceof Error && err.message ? err.message : 'Erro ao salvar vídeo no Telegram.' });
       setTimeout(() => setSyncFeedback(null), 6000);
     } finally {
       setSavingEpisodeMap(prev => {
@@ -1071,7 +1072,7 @@ export const SeriesStudioView: React.FC<SeriesStudioViewProps> = ({
                     </div>
                     <select
                       value={sortOption}
-                      onChange={(e) => setSortOption(e.target.value as any)}
+                      onChange={(e) => setSortOption(e.target.value as 'oldest' | 'newest' | 'title-asc' | 'title-desc' | 'duration-desc' | 'duration-asc')}
                       className="w-full appearance-none pl-7 pr-6 py-1.5 bg-white dark:bg-gray-950/90 border border-gray-200 dark:border-gray-800 rounded-lg text-[11px] font-medium text-gray-800 dark:text-gray-200 hover:border-gray-300 dark:hover:border-gray-700 focus:outline-none focus:ring-1 focus:ring-purple-500 cursor-pointer"
                       title="Ordenar vídeos"
                     >
@@ -1094,7 +1095,7 @@ export const SeriesStudioView: React.FC<SeriesStudioViewProps> = ({
                     </div>
                     <select
                       value={durationFilter}
-                      onChange={(e) => setDurationFilter(e.target.value as any)}
+                      onChange={(e) => setDurationFilter(e.target.value as 'all' | 'short' | 'medium' | 'long')}
                       className="w-full appearance-none pl-7 pr-6 py-1.5 bg-white dark:bg-gray-950/90 border border-gray-200 dark:border-gray-800 rounded-lg text-[11px] font-medium text-gray-800 dark:text-gray-200 hover:border-gray-300 dark:hover:border-gray-700 focus:outline-none focus:ring-1 focus:ring-purple-500 cursor-pointer"
                       title="Filtrar por duração"
                     >

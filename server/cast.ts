@@ -4,13 +4,43 @@ import dgram from 'dgram';
 import net from 'net';
 import { escapeXml, isLoopbackOrLinkLocalIp, isPrivateOrReservedIp } from './utils/security.js';
 import { execFile } from 'child_process';
-import castv2Pkg from 'castv2-client';
+import castv2Pkg, {
+  type CastClient,
+  type CastClientConstructor,
+  type CastMediaPlayer,
+  type CastMediaStatus
+} from 'castv2-client';
+import { getErrorMessage } from './utils/errors.js';
 
-let CastV2Client: any = null;
-let DefaultMediaReceiver: any = null;
+interface EurekaInfoResponse {
+  name?: string;
+  model_name?: string;
+}
+
+interface SamsungDeviceInfoResponse {
+  device?: {
+    name?: string;
+    modelName?: string;
+  };
+}
+
+export interface MirrorSignal {
+  type: string;
+  payload: unknown;
+  timestamp: number;
+}
+
+export type TvSessionEventData = Record<string, unknown> | TvSessionState;
+export type TvSessionListener = (event: string, data: TvSessionEventData) => void;
+
+let CastV2Client: CastClientConstructor | null = null;
+let DefaultMediaReceiver: unknown = null;
 try {
-  CastV2Client = (castv2Pkg as any).Client || (castv2Pkg as any).default?.Client || castv2Pkg;
-  DefaultMediaReceiver = (castv2Pkg as any).DefaultMediaReceiver || (castv2Pkg as any).default?.DefaultMediaReceiver;
+  CastV2Client =
+    castv2Pkg.Client ||
+    castv2Pkg.default?.Client ||
+    (typeof castv2Pkg === 'function' ? (castv2Pkg as unknown as CastClientConstructor) : null);
+  DefaultMediaReceiver = castv2Pkg.DefaultMediaReceiver || castv2Pkg.default?.DefaultMediaReceiver || null;
 } catch (e) {
   console.warn('[CastService] castv2-client não carregado:', e);
 }
@@ -40,8 +70,8 @@ export class CastService {
   private devices: Map<string, CastDevice> = new Map();
   private isScanning = false;
   private manualDevices: Map<string, CastDevice> = new Map();
-  private activeCastClient: any = null;
-  private activeCastPlayer: any = null;
+  private activeCastClient: CastClient | null = null;
+  private activeCastPlayer: CastMediaPlayer | null = null;
   private activeCastDeviceId: string | null = null;
   private pruneTimer: ReturnType<typeof setInterval>;
 
@@ -462,8 +492,8 @@ export class CastService {
               }
             }
           }
-        } catch (parseErr: any) {
-          console.warn('[CastService] Erro ao interpretar tabela ARP:', parseErr?.message || parseErr);
+        } catch (parseErr: unknown) {
+          console.warn('[CastService] Erro ao interpretar tabela ARP:', getErrorMessage(parseErr, String(parseErr)));
         }
         resolve(neighbors);
       });
@@ -533,7 +563,7 @@ export class CastService {
             try {
               const res = await fetch(`http://${ip}:8008/setup/eureka_info`, { signal: AbortSignal.timeout(900) });
               if (res.ok) {
-                const data: any = await res.json();
+                const data = (await res.json()) as EurekaInfoResponse;
                 if (data.name) name = data.name;
                 if (data.model_name) model = data.model_name;
               }
@@ -564,7 +594,7 @@ export class CastService {
             try {
               const res = await fetch(`http://${ip}:8001/api/v2/`, { signal: AbortSignal.timeout(900) });
               if (res.ok) {
-                const data: any = await res.json();
+                const data = (await res.json()) as SamsungDeviceInfoResponse;
                 if (data?.device?.name) name = data.device.name;
                 if (data?.device?.modelName) model = data.device.modelName;
               }
@@ -809,11 +839,11 @@ export class CastService {
           client.connect(device.ip, () => {
             if (settled) return;
             console.log(`[CastService] Conectado ao Google TV (${device.ip}:8009). Iniciando DefaultMediaReceiver...`);
-            client.launch(DefaultMediaReceiver, (err: any, player: any) => {
+            client.launch(DefaultMediaReceiver, (err: Error | null, player: CastMediaPlayer) => {
               if (settled) return;
               if (err) {
                 console.warn('[CastService] Erro ao iniciar DefaultMediaReceiver:', err);
-                return settle({ success: false, message: `Falha ao iniciar player na TV: ${err?.message || err}` });
+                return settle({ success: false, message: `Falha ao iniciar player na TV: ${getErrorMessage(err, String(err))}` });
               }
 
               this.activeCastClient = client;
@@ -840,16 +870,16 @@ export class CastService {
               };
 
               console.log(`[CastService] Carregando mídia na TV (${lanMediaUrl})...`);
-              player.load(mediaPayload, { autoplay: true }, (errLoad: any, status: any) => {
+              player.load(mediaPayload, { autoplay: true }, (errLoad: Error | null, status?: CastMediaStatus) => {
                 if (settled) return;
                 if (errLoad) {
                   console.warn('[CastService] Erro ao carregar mídia no player:', errLoad);
-                  return settle({ success: false, message: `Erro ao reproduzir vídeo na TV: ${errLoad?.message || errLoad}` });
+                  return settle({ success: false, message: `Erro ao reproduzir vídeo na TV: ${getErrorMessage(errLoad, String(errLoad))}` });
                 }
 
                 console.log('[CastService] Mídia iniciada com sucesso na TV!', status?.playerState);
 
-                player.on('status', (st: any) => {
+                player.on('status', (st: CastMediaStatus) => {
                   if (st) {
                     this.updateSessionState('drivegram-tv', {
                       currentTime: st.currentTime || 0,
@@ -869,10 +899,10 @@ export class CastService {
             });
           });
 
-          client.on('error', (err: any) => {
-            console.warn('[CastService] CastV2 client error:', err?.message || err);
+          client.on('error', (err: Error) => {
+            console.warn('[CastService] CastV2 client error:', getErrorMessage(err, String(err)));
             if (!settled) {
-              settle({ success: false, message: `Erro de conexão CastV2: ${err?.message || err}` });
+              settle({ success: false, message: `Erro de conexão CastV2: ${getErrorMessage(err, String(err))}` });
             } else if (this.activeCastClient === client) {
               try { client.close(); } catch {}
               this.activeCastClient = null;
@@ -888,7 +918,7 @@ export class CastService {
         } else {
           console.warn('[CastService]', castResult.message);
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         console.warn('[CastService] Erro no fluxo CastV2:', err);
       }
     }
@@ -949,20 +979,20 @@ export class CastService {
           return { success: true, message: `Volume ajustado para ${Math.round(safeVolume * 100)}%` };
         } else if (action === 'forward') {
           const activePlayer = this.activeCastPlayer;
-          activePlayer.getStatus((_err: any, st: any) => {
-            const cur = Number.isFinite(st?.currentTime) ? st.currentTime : 0;
+          activePlayer.getStatus((_err: Error | null, st?: CastMediaStatus) => {
+            const cur = typeof st?.currentTime === 'number' && Number.isFinite(st.currentTime) ? st.currentTime : 0;
             activePlayer.seek(Math.max(0, cur + 10), () => {});
           });
           return { success: true, message: 'Avançado 10 segundos' };
         } else if (action === 'rewind') {
           const activePlayer = this.activeCastPlayer;
-          activePlayer.getStatus((_err: any, st: any) => {
-            const cur = Number.isFinite(st?.currentTime) ? st.currentTime : 0;
+          activePlayer.getStatus((_err: Error | null, st?: CastMediaStatus) => {
+            const cur = typeof st?.currentTime === 'number' && Number.isFinite(st.currentTime) ? st.currentTime : 0;
             activePlayer.seek(Math.max(0, cur - 10), () => {});
           });
           return { success: true, message: 'Retrocedido 10 segundos' };
         }
-      } catch (e: any) {
+      } catch (e: unknown) {
         console.warn('[CastService] Erro ao enviar comando CastV2:', e);
       }
     }
@@ -1057,7 +1087,7 @@ export class CastService {
     return session;
   }
 
-  public sendSessionCommand(sessionId: string, command: any): boolean {
+  public sendSessionCommand(sessionId: string, command: Record<string, unknown>): boolean {
     const session = this.tvSessions.get(sessionId);
     if (!session || session.listeners.size === 0) {
       return false;
@@ -1100,7 +1130,7 @@ export class CastService {
     return session.state;
   }
 
-  public addSessionListener(sessionId: string, listener: (event: string, data: any) => void): () => void {
+  public addSessionListener(sessionId: string, listener: TvSessionListener): () => void {
     const session = this.getOrCreateSession(sessionId);
     session.lastPing = Date.now();
     session.listeners.add(listener);
@@ -1111,9 +1141,9 @@ export class CastService {
   }
 
   // ---------------- SCREEN MIRRORING SIGNALING (WEBRTC) ----------------
-  private mirrorSignals: Map<string, Array<{ type: string; payload: any; timestamp: number }>> = new Map();
+  private mirrorSignals: Map<string, MirrorSignal[]> = new Map();
 
-  public pushMirrorSignal(roomId: string, type: string, payload: any): void {
+  public pushMirrorSignal(roomId: string, type: string, payload: unknown): void {
     if (!this.mirrorSignals.has(roomId)) {
       this.pruneStaleState();
       this.mirrorSignals.set(roomId, []);
@@ -1126,7 +1156,7 @@ export class CastService {
     }
   }
 
-  public getMirrorSignals(roomId: string, since = 0): Array<{ type: string; payload: any; timestamp: number }> {
+  public getMirrorSignals(roomId: string, since = 0): MirrorSignal[] {
     const list = this.mirrorSignals.get(roomId) || [];
     return list.filter(item => item.timestamp > since);
   }
@@ -1159,7 +1189,7 @@ export interface TvSession {
   connectedAt: number;
   lastPing: number;
   state: TvSessionState;
-  listeners: Set<(event: string, data: any) => void>;
+  listeners: Set<TvSessionListener>;
 }
 
 export const castService = new CastService();

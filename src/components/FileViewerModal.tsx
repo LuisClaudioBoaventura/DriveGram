@@ -84,7 +84,7 @@ interface FileViewerModalProps {
   folderFiles: DriveItem[];
   onClose: () => void;
   onSelectFile: (file: DriveItem) => void;
-  onRetryUploadTelegram?: (fileId: string) => Promise<any> | void;
+  onRetryUploadTelegram?: (fileId: string) => Promise<unknown> | void;
   retryingFileIds?: string[];
 }
 

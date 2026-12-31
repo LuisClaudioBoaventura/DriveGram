@@ -265,8 +265,8 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       const validStart = Math.min(Math.max(0, startPage), Math.max(0, data.totalPages - 1));
       setCurrentPage(validStart);
       setLoading(false);
-    } catch (err: any) {
-      setError(err.message || 'Erro ao carregar páginas da HQ.');
+    } catch (err: unknown) {
+      setError(err instanceof Error && err.message ? err.message : 'Erro ao carregar páginas da HQ.');
       setLoading(false);
     } finally {
       clearInterval(pollTimer);

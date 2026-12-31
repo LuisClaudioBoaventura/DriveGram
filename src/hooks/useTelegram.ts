@@ -3,6 +3,12 @@ import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
 import { TelegramAuthState, StreamingMode, CacheDurationConfig, SavedAuditResult, ManifestSyncProgress } from '../types/index.js';
 
+function getErrorMessage(err: unknown): string | undefined {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'string') return err;
+  return undefined;
+}
+
 export function useTelegram() {
   const [authState, setAuthState] = useState<TelegramAuthState>({
     isConnected: false,
@@ -83,7 +89,7 @@ export function useTelegram() {
   // Sincronização em Tempo Real via Server-Sent Events (SSE)
   useEffect(() => {
     let eventSource: EventSource | null = null;
-    let reconnectTimeout: any = null;
+    let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
 
     const connectSSE = () => {
       try {
@@ -147,7 +153,7 @@ export function useTelegram() {
     document.addEventListener('visibilitychange', handleVisibility);
 
     // Listener nativo do Capacitor para Android / Mobile
-    let capAppListener: any = null;
+    let capAppListener: Promise<{ remove?: () => Promise<void> | void }> | { remove?: () => void } | null = null;
     if (Capacitor.isPluginAvailable('App')) {
       try {
         capAppListener = CapApp.addListener('appStateChange', (state) => {
@@ -155,7 +161,7 @@ export function useTelegram() {
             handleResumeOrFocus();
           }
         });
-        if (capAppListener && typeof capAppListener.catch === 'function') {
+        if (capAppListener && 'catch' in capAppListener && typeof capAppListener.catch === 'function') {
           capAppListener.catch(() => {});
         }
       } catch (_) {}
@@ -164,9 +170,9 @@ export function useTelegram() {
     return () => {
       window.removeEventListener('focus', handleResumeOrFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
-      if (capAppListener && typeof capAppListener.then === 'function') {
-        capAppListener.then((handle: any) => handle?.remove?.()).catch(() => {});
-      } else if (capAppListener?.remove) {
+      if (capAppListener && 'then' in capAppListener && typeof capAppListener.then === 'function') {
+        capAppListener.then((handle) => handle?.remove?.()).catch(() => {});
+      } else if (capAppListener && 'remove' in capAppListener && typeof capAppListener.remove === 'function') {
         capAppListener.remove();
       }
     };
@@ -184,9 +190,9 @@ export function useTelegram() {
       const data = await res.json();
       setLoading(false);
       return data;
-    } catch (e: any) {
+    } catch (e: unknown) {
       setLoading(false);
-      return { success: false, message: e.message || 'Falha ao iniciar QR Code' };
+      return { success: false, message: getErrorMessage(e) || 'Falha ao iniciar QR Code' };
     }
   };
 
@@ -211,9 +217,9 @@ export function useTelegram() {
       const data = await res.json();
       setLoading(false);
       return data;
-    } catch (e: any) {
+    } catch (e: unknown) {
       setLoading(false);
-      return { success: false, message: e.message || 'Falha ao enviar código' };
+      return { success: false, message: getErrorMessage(e) || 'Falha ao enviar código' };
     }
   };
 
@@ -229,9 +235,9 @@ export function useTelegram() {
       await fetchStatus();
       setLoading(false);
       return data;
-    } catch (e: any) {
+    } catch (e: unknown) {
       setLoading(false);
-      return { success: false, message: e.message || 'Falha na autenticação' };
+      return { success: false, message: getErrorMessage(e) || 'Falha na autenticação' };
     }
   };
 
@@ -243,9 +249,9 @@ export function useTelegram() {
       await fetchStatus();
       setLoading(false);
       return data;
-    } catch (e: any) {
+    } catch (e: unknown) {
       setLoading(false);
-      return { success: false, message: e.message };
+      return { success: false, message: getErrorMessage(e) };
     }
   };
 
@@ -257,9 +263,9 @@ export function useTelegram() {
       await fetchStatus();
       setSyncing(false);
       return data;
-    } catch (e: any) {
+    } catch (e: unknown) {
       setSyncing(false);
-      return { success: false, message: e.message };
+      return { success: false, message: getErrorMessage(e) };
     }
   };
 
@@ -271,9 +277,9 @@ export function useTelegram() {
       await fetchStatus();
       setSyncing(false);
       return data;
-    } catch (e: any) {
+    } catch (e: unknown) {
       setSyncing(false);
-      return { success: false, message: e.message };
+      return { success: false, message: getErrorMessage(e) };
     }
   };
 
@@ -316,8 +322,8 @@ export function useTelegram() {
       const data = await res.json();
       await fetchStatus();
       return data;
-    } catch (e: any) {
-      return { success: false, message: e.message || 'Erro ao limpar cache.' };
+    } catch (e: unknown) {
+      return { success: false, message: getErrorMessage(e) || 'Erro ao limpar cache.' };
     }
   };
 
@@ -326,14 +332,14 @@ export function useTelegram() {
       const res = await fetch(`/api/telegram/audit-saved?limit=${limit}`);
       const data = await res.json();
       return data;
-    } catch (e: any) {
+    } catch (e: unknown) {
       return {
         success: false,
         telegramTotalFiles: 0,
         manifestTotalFiles: 0,
         missingCount: 0,
         missingFiles: [],
-        message: e?.message || 'Falha de comunicação com o servidor.'
+        message: getErrorMessage(e) || 'Falha de comunicação com o servidor.'
       };
     }
   };
@@ -349,8 +355,8 @@ export function useTelegram() {
       await fetchStatus();
       window.dispatchEvent(new CustomEvent('drivegram-metadata-updated', { detail: data }));
       return data;
-    } catch (e: any) {
-      return { success: false, addedCount: 0, addedFoldersCount: 0, message: e?.message || 'Falha ao conectar com o servidor.' };
+    } catch (e: unknown) {
+      return { success: false, addedCount: 0, addedFoldersCount: 0, message: getErrorMessage(e) || 'Falha ao conectar com o servidor.' };
     }
   };
 

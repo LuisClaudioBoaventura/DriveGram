@@ -52,7 +52,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
       } else {
         setName(item.name || '');
       }
-      setDescription((item as any).description || '');
+      setDescription(item.description || '');
       const existingColor = (item as FolderItem).color || '#1a73e8';
       setSelectedColor(existingColor);
       setCustomHex(existingColor);

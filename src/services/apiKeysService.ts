@@ -150,8 +150,9 @@ export async function testApiKey(serviceId: 'omdb' | 'google_books' | 'youtube' 
         return { success: false, message: 'Chave TMDb inválida. Verifique sua API Key na The Movie Database.' };
       }
     }
-  } catch (e: any) {
-    return { success: false, message: `Falha na requisição: ${e.message || 'Erro de rede'}` };
+  } catch (e: unknown) {
+    const message = e instanceof Error ? e.message : String(e);
+    return { success: false, message: `Falha na requisição: ${message || 'Erro de rede'}` };
   }
 
   return { success: false, message: 'Serviço desconhecido' };

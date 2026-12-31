@@ -57,7 +57,7 @@ const ContinuousPageItem: React.FC<ContinuousPageItemProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const renderTaskRef = useRef<any>(null);
+  const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const [isVisible, setIsVisible] = useState(false);
   const [isRendered, setIsRendered] = useState(false);
 
@@ -126,8 +126,8 @@ const ContinuousPageItem: React.FC<ContinuousPageItemProps> = ({
         await renderTask.promise;
         ctx.restore();
         if (!isCancelled) setIsRendered(true);
-      } catch (err: any) {
-        if (err?.name !== 'RenderingCancelledException') {
+      } catch (err: unknown) {
+        if (!(err instanceof Error && err.name === 'RenderingCancelledException')) {
           console.error(`Erro ao renderizar página ${pageNum}:`, err);
         }
       }
@@ -183,12 +183,14 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   // Viewer modes: 'integrated' (PDF.js canvas) or 'native' (Browser iframe)
   const [viewerMode, setViewerMode] = useState<'integrated' | 'native'>(() => {
-    return (localStorage.getItem('drivegram_pdf_viewer_mode') as any) || 'integrated';
+    const saved = localStorage.getItem('drivegram_pdf_viewer_mode');
+    return saved === 'native' ? 'native' : 'integrated';
   });
 
   // Scroll mode in integrated reader: 'single' (page flip) or 'continuous' (vertical roll)
   const [scrollMode, setScrollMode] = useState<'single' | 'continuous'>(() => {
-    return (localStorage.getItem('drivegram_pdf_scroll_mode') as any) || 'single';
+    const saved = localStorage.getItem('drivegram_pdf_scroll_mode');
+    return saved === 'continuous' ? 'continuous' : 'single';
   });
 
   const [scale, setScale] = useState<number>(1.0);
@@ -204,7 +206,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const renderTaskRef = useRef<any>(null);
+  const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const lastWheelTimeRef = useRef<number>(0);
 
   // Touch gesture tracking for mobile swipe
@@ -254,10 +256,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         setPdfDoc(doc);
         setNumPages(doc.numPages);
         setLoading(false);
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (isCancelled) return;
         console.error('Error loading PDF:', err);
-        setError(err?.message || 'Não foi possível renderizar o PDF no leitor interno.');
+        setError(err instanceof Error && err.message ? err.message : 'Não foi possível renderizar o PDF no leitor interno.');
         setLoading(false);
       }
     };
@@ -407,8 +409,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       await renderTask.promise;
       ctx.restore();
       setRenderingPage(false);
-    } catch (err: any) {
-      if (err?.name !== 'RenderingCancelledException') {
+    } catch (err: unknown) {
+      if (!(err instanceof Error && err.name === 'RenderingCancelledException')) {
         console.error('Error rendering single page:', err);
       }
       setRenderingPage(false);

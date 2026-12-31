@@ -90,7 +90,7 @@ export const PersonalVideosCatalog: React.FC<PersonalVideosCatalogProps> = ({
       } else {
         onShowToast?.('✅ Catálogo já está 100% atualizado com o Drive!', 'success');
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Erro ao sincronizar pastas de mídias pessoais:', err);
       onShowToast?.('Erro ao sincronizar pastas de Vídeos e Mídias Pessoais.', 'error');
     } finally {

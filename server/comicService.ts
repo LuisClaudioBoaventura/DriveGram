@@ -2,8 +2,9 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import JSZip from 'jszip';
-import { createExtractorFromData, createExtractorFromFile } from 'node-unrar-js';
+import { createExtractorFromData, createExtractorFromFile, type ArcFile, type Extractor, type FileHeader } from 'node-unrar-js';
 import { fileURLToPath } from 'url';
+import { getErrorMessage } from './utils/errors.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -123,8 +124,8 @@ function findUnrarWasmBinary(): ArrayBuffer | undefined {
         cachedWasmBinary = toArrayBuffer(buf);
         return cachedWasmBinary;
       }
-    } catch (e: any) {
-      console.warn('[DriveGram Comic] Warning checking wasm path ' + c + ':', e.message);
+    } catch (e: unknown) {
+      console.warn('[DriveGram Comic] Warning checking wasm path ' + c + ':', getErrorMessage(e));
     }
   }
   console.warn('[DriveGram Comic] Warning: unrar.wasm not found in candidate paths, relying on fallback');
@@ -192,22 +193,27 @@ export const comicService = {
     if (pages.length === 0) {
       try {
         const wasmBinary = findUnrarWasmBinary();
-        let extractor: any = null;
+        let extractor: Extractor<Uint8Array> | Extractor | null = null;
 
         try {
           const arrayBuf = toArrayBuffer(fileBuffer);
-          extractor = await createExtractorFromData({ data: arrayBuf, wasmBinary } as any);
-        } catch (dataErr: any) {
-          console.warn('[DriveGram Comic] createExtractorFromData fallback:', dataErr?.message);
-          extractor = await createExtractorFromFile({ filepath: filePath, wasmBinary } as any);
+          extractor = await createExtractorFromData({ data: arrayBuf, wasmBinary });
+        } catch (dataErr: unknown) {
+          console.warn('[DriveGram Comic] createExtractorFromData fallback:', getErrorMessage(dataErr));
+          extractor = await createExtractorFromFile({ filepath: filePath, wasmBinary });
         }
 
         const list = extractor.getFileList();
         const rarPages: string[] = [];
 
-        const fileHeaders = list?.fileHeaders 
-          ? (typeof (list.fileHeaders as any)[Symbol.iterator] === 'function' ? [...list.fileHeaders] : list.fileHeaders)
-          : (Array.isArray(list) && list[1] ? [...list[1]] : []);
+        const rawHeaders: unknown = list?.fileHeaders;
+        const listUnknown: unknown = list;
+        const fileHeaders: FileHeader[] =
+          rawHeaders && typeof rawHeaders === 'object' && Symbol.iterator in rawHeaders
+            ? [...(rawHeaders as Iterable<FileHeader>)]
+            : Array.isArray(listUnknown) && listUnknown[1] && typeof listUnknown[1] === 'object' && Symbol.iterator in listUnknown[1]
+              ? [...(listUnknown[1] as Iterable<FileHeader>)]
+              : [];
 
         for (const header of fileHeaders) {
           if (header && !header.flags?.directory && header.name && !header.name.startsWith('__MACOSX') && !header.name.includes('/.')) {
@@ -222,8 +228,8 @@ export const comicService = {
           pages = rarPages.sort(naturalCompare);
           format = 'cbr';
         }
-      } catch (rarErr: any) {
-        console.error('[DriveGram Comic] Error extracting RAR comic:', rarErr?.message || rarErr);
+      } catch (rarErr: unknown) {
+        console.error('[DriveGram Comic] Error extracting RAR comic:', getErrorMessage(rarErr));
       }
     }
 
@@ -326,17 +332,17 @@ export const comicService = {
     } else {
       const fileBuffer = await fs.promises.readFile(filePath);
       const wasmBinary = findUnrarWasmBinary();
-      let extractor: any = null;
+      let extractor: Extractor<Uint8Array> | Extractor | null = null;
       let tempDir: string | null = null;
 
       try {
         try {
           const arrayBuf = toArrayBuffer(fileBuffer);
-          extractor = await createExtractorFromData({ data: arrayBuf, wasmBinary } as any);
-        } catch (dataErr: any) {
-          console.warn('[DriveGram Comic] createExtractorFromData failed, falling back to temp file extraction:', dataErr?.message);
+          extractor = await createExtractorFromData({ data: arrayBuf, wasmBinary });
+        } catch (dataErr: unknown) {
+          console.warn('[DriveGram Comic] createExtractorFromData failed, falling back to temp file extraction:', getErrorMessage(dataErr));
           tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'drivegram-cbr-'));
-          extractor = await createExtractorFromFile({ filepath: filePath, targetPath: tempDir, wasmBinary } as any);
+          extractor = await createExtractorFromFile({ filepath: filePath, targetPath: tempDir, wasmBinary });
         }
 
         const targetNorm = pagePath.replace(/\\/g, '/').toLowerCase();
@@ -344,13 +350,13 @@ export const comicService = {
 
         // Pass function filter to node-unrar-js Extractor so it doesn't fail on slash differences
         const extracted = extractor.extract({
-          files: (fileHeader: any) => {
+          files: (fileHeader: FileHeader) => {
             const fn = (fileHeader?.name || '').replace(/\\/g, '/').toLowerCase();
             return fn === targetNorm || path.basename(fn) === targetBase;
           }
         });
 
-        const filesList: any[] = [];
+        const filesList: Array<ArcFile<Uint8Array>> = [];
         if (extracted?.files) {
           for (const f of extracted.files) {
             if (!f.fileHeader?.flags?.directory) {
@@ -374,7 +380,7 @@ export const comicService = {
           } catch (_) {}
         }
 
-        const fileData = filesList.find((f: any) => {
+        const fileData = filesList.find((f) => {
           const name = (f?.fileHeader?.name || '').replace(/\\/g, '/').toLowerCase();
           return name === targetNorm || path.basename(name) === targetBase;
         }) || filesList[pageIndex] || filesList[0];

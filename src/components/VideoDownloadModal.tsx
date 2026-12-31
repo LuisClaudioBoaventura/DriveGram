@@ -207,9 +207,9 @@ export const VideoDownloadModal: React.FC<VideoDownloadModalProps> = ({
         await fetch(`/api/video/${file.id}/cache`, { method: 'POST' });
       }
       setIsStarting(false);
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (isMountedRef.current) {
-        setError(err.message || 'Erro ao iniciar download do vídeo');
+        setError(err instanceof Error && err.message ? err.message : 'Erro ao iniciar download do vídeo');
         setIsStarting(false);
       }
     }

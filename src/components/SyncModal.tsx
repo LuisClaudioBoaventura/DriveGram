@@ -62,20 +62,29 @@ import {
   playSoundEffect 
 } from '../utils/soundEffects.js';
 
+interface SyncActionResult {
+  success: boolean;
+  message?: string;
+  addedCount?: number;
+}
+
+const getErrorMessage = (err: unknown, fallback: string): string =>
+  err instanceof Error && err.message ? err.message : fallback;
+
 interface SyncModalProps {
   isOpen: boolean;
   onClose: () => void;
   telegramState: TelegramAuthState;
-  onSyncToTelegram: () => Promise<any>;
-  onRestoreFromTelegram: () => Promise<any>;
+  onSyncToTelegram: () => Promise<SyncActionResult>;
+  onRestoreFromTelegram: () => Promise<SyncActionResult>;
   onRefreshItems: () => void;
   syncing: boolean;
   manifestProgress?: ManifestSyncProgress;
   onUpdateStreamingMode?: (mode: StreamingMode) => Promise<void>;
   onUpdateCacheDuration?: (value: number, unit: 'minutes' | 'hours' | 'days') => Promise<void>;
-  onClearCache?: () => Promise<any>;
+  onClearCache?: () => Promise<SyncActionResult>;
   onAuditSaved?: (limit?: number) => Promise<SavedAuditResult>;
-  onReconcileSaved?: (messageIds?: number[]) => Promise<any>;
+  onReconcileSaved?: (messageIds?: number[]) => Promise<SyncActionResult>;
   onOpenAuth?: () => void;
 }
 
@@ -141,13 +150,14 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   }, [manifestProgress, telegramState.manifestSyncProgress]);
 
   useEffect(() => {
-    const handleProgressEvent = (e: CustomEvent) => {
-      if (e.detail) {
-        setCurrentManifestProgress(e.detail);
+    const handleProgressEvent = (e: Event) => {
+      const detail = (e as CustomEvent<ManifestSyncProgress>).detail;
+      if (detail) {
+        setCurrentManifestProgress(detail);
       }
     };
-    window.addEventListener('drivegram-manifest-progress' as any, handleProgressEvent);
-    return () => window.removeEventListener('drivegram-manifest-progress' as any, handleProgressEvent);
+    window.addEventListener('drivegram-manifest-progress', handleProgressEvent);
+    return () => window.removeEventListener('drivegram-manifest-progress', handleProgressEvent);
   }, []);
 
   useEffect(() => {
@@ -201,8 +211,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       } else {
         setFeedback({ type: 'error', message: data.error || data.message || 'Erro ao executar sincronização ativa.' });
       }
-    } catch (e: any) {
-      setFeedback({ type: 'error', message: e.message || 'Falha na conexão com o servidor.' });
+    } catch (e: unknown) {
+      setFeedback({ type: 'error', message: getErrorMessage(e, 'Falha na conexão com o servidor.') });
     } finally {
       setPerformingStartupSync(false);
     }
@@ -226,8 +236,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       } else {
         setFeedback({ type: 'error', message: data.message || 'Erro ao limpar backups antigos.' });
       }
-    } catch (e: any) {
-      setFeedback({ type: 'error', message: e.message || 'Falha na conexão ao limpar backups antigos.' });
+    } catch (e: unknown) {
+      setFeedback({ type: 'error', message: getErrorMessage(e, 'Falha na conexão ao limpar backups antigos.') });
     } finally {
       setPruningOld(false);
     }
@@ -273,8 +283,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       } else {
         setFeedback({ type: 'error', message: res.message || 'Erro ao realizar auditoria.' });
       }
-    } catch (e: any) {
-      setFeedback({ type: 'error', message: e.message || 'Falha ao auditar mensagens salvas.' });
+    } catch (e: unknown) {
+      setFeedback({ type: 'error', message: getErrorMessage(e, 'Falha ao auditar mensagens salvas.') });
     } finally {
       setAuditing(false);
     }
@@ -298,8 +308,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       } else {
         setFeedback({ type: 'error', message: res.message || 'Falha ao reconciliar arquivos faltantes.' });
       }
-    } catch (e: any) {
-      setFeedback({ type: 'error', message: e.message || 'Erro de comunicação ao reconciliar.' });
+    } catch (e: unknown) {
+      setFeedback({ type: 'error', message: getErrorMessage(e, 'Erro de comunicação ao reconciliar.') });
     } finally {
       setReconcilingSaved(false);
     }
@@ -330,8 +340,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       } else {
         setFeedback({ type: 'error', message: data.error || 'Erro ao reparar pastas' });
       }
-    } catch (e: any) {
-      setFeedback({ type: 'error', message: e.message || 'Erro ao conectar ao servidor' });
+    } catch (e: unknown) {
+      setFeedback({ type: 'error', message: getErrorMessage(e, 'Erro ao conectar ao servidor') });
     } finally {
       setRepairingOrphans(false);
     }
@@ -374,7 +384,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     setFeedback(null);
     const res = await onSyncToTelegram();
     if (res.success) {
-      setFeedback({ type: 'success', message: res.message });
+      setFeedback({ type: 'success', message: res.message || 'Sincronizado com sucesso!' });
       onRefreshItems();
     } else {
       setFeedback({ type: 'error', message: res.message || 'Erro ao sincronizar' });
@@ -385,7 +395,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     setFeedback(null);
     const res = await onRestoreFromTelegram();
     if (res.success) {
-      setFeedback({ type: 'success', message: res.message });
+      setFeedback({ type: 'success', message: res.message || 'Dados restaurados com sucesso!' });
       onRefreshItems();
     } else {
       setFeedback({ type: 'error', message: res.message || 'Erro ao restaurar dados' });
@@ -404,8 +414,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       } else {
         setFeedback({ type: 'error', message: data.message || data.error || 'Erro ao importar mensagens salvas.' });
       }
-    } catch (e: any) {
-      setFeedback({ type: 'error', message: e.message || 'Erro de conexão.' });
+    } catch (e: unknown) {
+      setFeedback({ type: 'error', message: getErrorMessage(e, 'Erro de conexão.') });
     } finally {
       setImportingSaved(false);
     }
@@ -424,8 +434,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       } else {
         setFeedback({ type: 'error', message: data.error || 'Erro ao sincronizar arquivos pendentes.' });
       }
-    } catch (e: any) {
-      setFeedback({ type: 'error', message: e.message || 'Falha na conexão com o servidor.' });
+    } catch (e: unknown) {
+      setFeedback({ type: 'error', message: getErrorMessage(e, 'Falha na conexão com o servidor.') });
     } finally {
       setSyncingPending(false);
     }
@@ -443,8 +453,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       } else {
         setFeedback({ type: 'error', message: data.error || 'Erro ao baixar arquivos para a pasta uploads.' });
       }
-    } catch (e: any) {
-      setFeedback({ type: 'error', message: e.message || 'Erro de conexão.' });
+    } catch (e: unknown) {
+      setFeedback({ type: 'error', message: getErrorMessage(e, 'Erro de conexão.') });
     } finally {
       setDownloadingAll(false);
     }
@@ -462,8 +472,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       } else {
         setFeedback({ type: 'error', message: res.message || 'Erro ao limpar cache local.' });
       }
-    } catch (e: any) {
-      setFeedback({ type: 'error', message: e.message || 'Erro de conexão ao limpar cache.' });
+    } catch (e: unknown) {
+      setFeedback({ type: 'error', message: getErrorMessage(e, 'Erro de conexão ao limpar cache.') });
     } finally {
       setClearingCache(false);
     }
@@ -1128,7 +1138,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                     } else {
                       setFeedback({ type: 'error', message: data.error || 'Erro ao importar backup' });
                     }
-                  } catch (err: any) {
+                  } catch (err: unknown) {
                     setFeedback({ type: 'error', message: 'Arquivo JSON inválido' });
                   }
                   e.target.value = '';

@@ -273,7 +273,19 @@ export function useAudioShows() {
     coverImage?: string;
     feedUrl?: string;
     folderId?: string;
-    episodes?: any[];
+    episodes?: Array<{
+      id?: string;
+      title?: string;
+      artist?: string;
+      duration?: string;
+      durationSeconds?: number;
+      audioUrl?: string;
+      releaseDate?: string;
+      pubDate?: string;
+      description?: string;
+      summary?: string;
+      coverImage?: string;
+    }>;
   }): Promise<AudioShow | null> => {
     // Strategy 1: Try backend import endpoint
     try {
@@ -297,7 +309,7 @@ export function useAudioShows() {
 
     // Strategy 2 (Resilient Fallback): Save directly using standard /api/audio-shows endpoint
     try {
-      const fallbackTracks = (podcastData.episodes || []).map((ep: any, idx: number) => ({
+      const fallbackTracks = (podcastData.episodes || []).map((ep, idx: number) => ({
         id: ep.id || `ep-${Date.now()}-${idx}`,
         title: ep.title || `Episódio ${idx + 1}`,
         artist: ep.artist || podcastData.host || podcastData.artist,
@@ -734,13 +746,17 @@ export function useAudioShows() {
 
   const backupTrackToTelegram = useCallback(async (
     track: AudioTrack, 
-    onTrackTask?: (uploadId: string, fileName: string, initialStageLabel?: string) => any
+    onTrackTask?: (
+      uploadId: string,
+      fileName: string,
+      initialStageLabel?: string
+    ) => { finish?: (success: boolean, errorMsg?: string) => void; cancel?: () => void }
   ) => {
     if (!activeShow || !track || track.fileId) return;
     const uploadId = `backup-${track.id || Date.now()}-${Date.now()}`;
     const cleanTitle = (track.title || 'episodio').replace(/[/\\?%*:|"<>]/g, '_').trim();
     
-    let tracker: any = null;
+    let tracker: { finish?: (success: boolean, errorMsg?: string) => void; cancel?: () => void } | null = null;
     if (onTrackTask) {
       tracker = onTrackTask(uploadId, `${cleanTitle}.mp3`, '1/2 • Conectando ao servidor do podcast...');
     }
@@ -782,10 +798,11 @@ export function useAudioShows() {
           tracker.finish(false, 'Erro ao salvar episódio');
         }
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error backing up track to telegram:', e);
+      const errMsg = e instanceof Error ? e.message : (typeof e === 'string' ? e : '');
       if (tracker?.finish) {
-        tracker.finish(false, e?.message || 'Falha ao salvar episódio');
+        tracker.finish(false, errMsg || 'Falha ao salvar episódio');
       }
     }
   }, [activeShow, updateAudioShow]);

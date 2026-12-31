@@ -185,7 +185,7 @@ export const Breadcrumbs: React.FC<BreadcrumbsProps> = ({
           <div className="flex items-center gap-1 bg-gray-900 text-white rounded-xl p-1 border border-gray-800 shadow-sm">
             <select
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
+              onChange={(e) => setSortBy(e.target.value as 'name' | 'date' | 'size' | 'type')}
               className="bg-gray-900 text-xs text-white focus:outline-none cursor-pointer pl-1 rounded"
             >
               <option value="date">Modificado</option>

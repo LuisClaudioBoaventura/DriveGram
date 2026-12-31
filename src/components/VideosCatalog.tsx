@@ -71,7 +71,7 @@ export const VideosCatalog: React.FC<VideosCatalogProps> = ({
       } else {
         onShowToast?.('✅ Catálogo já está 100% atualizado com o Drive!', 'success');
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Erro ao sincronizar pastas de filmes:', err);
       onShowToast?.('Erro ao sincronizar pastas de Filmes & Cinema.', 'error');
     } finally {

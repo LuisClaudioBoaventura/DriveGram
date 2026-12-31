@@ -168,8 +168,8 @@ export const RecipePlayerView: React.FC<RecipePlayerViewProps> = ({
       }
       showTempFeedback('✅ Vídeo da receita salvo no seu Telegram!', 5000, 'success');
       onShowToast?.('✅ Vídeo da receita salvo no seu Telegram!', 'success');
-    } catch (err: any) {
-      const errMsg = err?.message || 'Erro ao salvar vídeo no Telegram.';
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error && err.message ? err.message : 'Erro ao salvar vídeo no Telegram.';
       showTempFeedback(`❌ ${errMsg}`, 7000, 'error');
       onShowToast?.(errMsg, 'error');
     } finally {
@@ -184,7 +184,8 @@ export const RecipePlayerView: React.FC<RecipePlayerViewProps> = ({
 
     showTempFeedback('Iniciando player externo...');
     try {
-      if ((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__) {
+      const win = window as Window & { __TAURI_INTERNALS__?: unknown; __TAURI__?: unknown };
+      if (win.__TAURI_INTERNALS__ || win.__TAURI__) {
         const { invoke } = await import('@tauri-apps/api/core');
         await invoke('open_in_external_player', { url: streamUrl, title: recipe.title });
         showTempFeedback('✅ Aberto no VLC / Player do Sistema!');

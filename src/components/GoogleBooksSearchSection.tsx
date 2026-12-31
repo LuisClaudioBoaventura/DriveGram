@@ -73,7 +73,7 @@ export const GoogleBooksSearchSection: React.FC<GoogleBooksSearchSectionProps> =
       } else {
         setError(res.error || 'Nenhum livro encontrado com esse termo.');
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       setError('Erro ao consultar o catálogo de livros.');
     } finally {
       setLoading(false);

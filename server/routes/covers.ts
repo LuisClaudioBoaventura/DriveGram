@@ -12,6 +12,7 @@ import {
   isAllowedCoverFallbackUrl,
   safeFetch
 } from '../utils/security.js';
+import { getErrorMessage } from '../utils/errors.js';
 
 export interface CoversRouteDeps {
   db: typeof dbInstance;
@@ -87,7 +88,7 @@ export function registerCoversRoutes(app: express.Express, { db, telegramService
       }
 
       res.status(404).json({ error: 'Capa não encontrada no Telegram' });
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error serving Telegram cover:', e);
       const fallback = req.query.fallback as string;
       if (isAllowedCoverFallbackUrl(fallback)) {
@@ -137,8 +138,8 @@ export function registerCoversRoutes(app: express.Express, { db, telegramService
         ...result,
         stats: db.getCoversStats(),
       });
-    } catch (err: any) {
-      res.status(500).json({ success: false, error: err?.message || 'Erro ao migrar capas' });
+    } catch (err: unknown) {
+      res.status(500).json({ success: false, error: getErrorMessage(err, 'Erro ao migrar capas') });
     }
   });
 
@@ -173,7 +174,7 @@ export function registerCoversRoutes(app: express.Express, { db, telegramService
       }
 
       res.status(404).json({ error: 'Capa local não encontrada' });
-    } catch (e: any) {
+    } catch (e: unknown) {
       res.status(400).json({ error: 'Nome de capa inválido' });
     }
   });
