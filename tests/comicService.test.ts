@@ -69,4 +69,16 @@ describe('server/comicService', () => {
       /não encontrado/i
     );
   });
+
+  it('bounds comicCache via LRU eviction and tracks cached bytes', async () => {
+    comicService.clearCache();
+    for (let i = 0; i < 8; i++) {
+      await comicService.getPage(`lru-comic-${i}`, cbzPath, 'sample.cbz', 0);
+    }
+    const stats = comicService.getCacheStats();
+    assert.ok(stats.comicCount <= 6, `expected <= 6 cached comics, got ${stats.comicCount}`);
+    assert.ok(stats.cachedBytes > 0);
+    comicService.clearCache();
+    assert.deepEqual(comicService.getCacheStats(), { comicCount: 0, cachedBytes: 0 });
+  });
 });

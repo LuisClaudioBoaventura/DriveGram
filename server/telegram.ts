@@ -22,6 +22,7 @@ import { getCorsHeadersForOrigin } from './utils/security.js';
 import { StreamChunkCache } from './telegram/streamChunkCache.js';
 import { FileLocationCache } from './telegram/fileLocationCache.js';
 import { formatBytes } from '../src/utils/formatters.js';
+import { computeManifestHash } from './utils/manifestHash.js';
 
 export const telegramEvents = new EventEmitter();
 
@@ -602,15 +603,14 @@ class TelegramService {
           if (!remoteManifest) return;
 
           // Se o manifesto remoto for estruturalmente idêntico ao último enviado, ignorar eco do Telegram
-          const { exportedAt: _remoteExp, ...remoteContentToHash } = remoteManifest;
-          const remoteHash = crypto.createHash('md5').update(JSON.stringify(remoteContentToHash)).digest('hex');
+          const remoteHash = computeManifestHash(remoteManifest);
           if (this.lastUploadedManifestHash && remoteHash === this.lastUploadedManifestHash) {
             this.lastSentMetadataMessageId = msg.id;
             return;
           }
 
           const reconcileRes = db.reconcileManifest(remoteManifest);
-          db.updateSettings({ lastMetadataMessageId: msg.id });
+          db.updateSettings({ lastMetadataMessageId: msg.id }, true);
           this.isInitialSyncCompleted = true;
           console.log(`[DriveGram Real-Time Push] Reconciliação em tempo real concluída (+${reconcileRes.addedFiles} arquivos, +${reconcileRes.addedFolders} pastas).`);
 
@@ -1243,11 +1243,11 @@ class TelegramService {
       return { success: false, message: 'Sincronização de inicialização ainda em andamento. Backup cancelado preventivamente.' };
     }
 
-    // Se houver um upload de arquivo em andamento no Telegram, adia o backup para não competir por banda MTProto
-    if (this.isUploadingFile && !force) {
-      console.log('[DriveGram Auto-Backup] Upload de arquivo em andamento no Telegram. Backup de metadados adiado.');
+    // Se houver um upload ou download em andamento no Telegram, adia o backup para não competir por banda/sockets MTProto
+    if ((this.isUploadingFile || this.inFlightDownloads.size > 0) && !force) {
+      console.log('[DriveGram Auto-Backup] Transferência em andamento no Telegram. Backup de metadados adiado.');
       this.hasPendingSyncRequest = true;
-      return { success: false, message: 'Upload de arquivo em andamento. Backup adiado.' };
+      return { success: false, message: 'Transferência em andamento. Backup adiado.' };
     }
 
     if (this.isSyncingMetadata) {
@@ -1292,8 +1292,7 @@ class TelegramService {
       // Serialização compacta sem identação pesada para economizar até 50% de memória heap
       const manifestJson = JSON.stringify(manifest);
       const manifestSizeBytes = Buffer.byteLength(manifestJson);
-      const manifestForHash = manifestJson.replace(/"exportedAt":"[^"]*"/, '"exportedAt":""');
-      const manifestHash = crypto.createHash('md5').update(manifestForHash).digest('hex');
+      const manifestHash = computeManifestHash(manifest);
 
       // Evita loops infinitos e uploads redundantes: se o manifesto for exatamente igual ao último enviado, não reenvia
       if (this.lastUploadedManifestHash === manifestHash && !force) {
@@ -1317,7 +1316,7 @@ class TelegramService {
 
       const client = await this.ensureClient();
       if (!client || !this.authState.isConnected) {
-        db.updateSettings({ lastSyncDate: new Date().toISOString() });
+        db.updateSettings({ lastSyncDate: new Date().toISOString() }, true);
         this.updateManifestProgress({
           status: 'idle',
           phase: 'Metadados salvos localmente (Aguardando login no Telegram para backup em nuvem).',
@@ -1383,7 +1382,7 @@ class TelegramService {
 
       const ulStart = Date.now();
       const syncWorkers = uploadSizeBytes > 512 * 1024
-        ? await this.ensureUploadSenderPool(client, 8)
+        ? await this.ensureUploadSenderPool(client, 4)
         : 1;
       const sent = await client.sendFile('me', {
         file: tempManifestPath,
@@ -1416,7 +1415,7 @@ class TelegramService {
       db.updateSettings({
         lastSyncDate: new Date().toISOString(),
         lastMetadataMessageId: sent.id
-      });
+      }, true);
 
       this.updateManifestProgress({
         status: 'completed',
@@ -1631,7 +1630,7 @@ class TelegramService {
       db.updateSettings({
         lastCoversMessageId: sent.id,
         lastCoversHash: bundle.manifestHash,
-      });
+      }, true);
 
       this.pruneOldCoversMessages().catch(err => {
         console.warn('[DriveGram Covers Pruning] Erro:', err?.message || err);
@@ -2008,9 +2007,8 @@ class TelegramService {
         const reconcileResult = db.reconcileManifest(remoteManifest);
         console.log(`[DriveGram Startup Sync] Reconciliação concluída: +${reconcileResult.addedFiles} arquivos, +${reconcileResult.addedFolders} pastas.`);
 
-        db.updateSettings({ lastMetadataMessageId: latestMsg.id });
-        const currentManifestJson = JSON.stringify(db.exportManifest()).replace(/"exportedAt":"[^"]*"/, '"exportedAt":""');
-        this.lastUploadedManifestHash = crypto.createHash('md5').update(currentManifestJson).digest('hex');
+        db.updateSettings({ lastMetadataMessageId: latestMsg.id }, true);
+        this.lastUploadedManifestHash = computeManifestHash(db.exportManifest());
         this.isInitialSyncCompleted = true;
 
         telegramEvents.emit('metadata-updated', {
@@ -2241,6 +2239,14 @@ class TelegramService {
     } finally {
       this.inFlightDownloads.delete(lockKey);
       this.inFlightCallbacks.delete(lockKey);
+      if (this.inFlightDownloads.size === 0 && this.hasPendingSyncRequest && !this.isSyncingMetadata && !this.pendingCooldownTimer) {
+        this.hasPendingSyncRequest = false;
+        this.pendingCooldownTimer = setTimeout(() => {
+          this.pendingCooldownTimer = null;
+          this.syncMetadataToTelegram().catch(() => {});
+        }, 5000);
+        this.pendingCooldownTimer.unref?.();
+      }
     }
   }
 

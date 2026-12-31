@@ -780,6 +780,11 @@ export function registerMediaCatalogsRoutes(
   async function refreshSingleSeriesInternal(series: SeriesShow): Promise<{ series: SeriesShow; newEpisodesCount: number }> {
     if (!series || !series.youtubeUrl) return { series, newEpisodesCount: 0 };
 
+    const beforeSeriesSnapshot = JSON.stringify({
+      ...series,
+      lastSyncedAt: undefined,
+      durationsVerifiedAt: undefined,
+    });
     let fetchedVideos: YouTubeVideoItem[] = [];
     try {
       const parsed = await parseYouTubeUrl(series.youtubeUrl);
@@ -941,6 +946,15 @@ export function registerMediaCatalogsRoutes(
     const nowIso = new Date().toISOString();
     series.lastSyncedAt = nowIso;
     series.durationsVerifiedAt = nowIso;
+
+    const afterSeriesSnapshot = JSON.stringify({
+      ...series,
+      lastSyncedAt: undefined,
+      durationsVerifiedAt: undefined,
+    });
+    if (repairedCount === 0 && newEpisodesCount === 0 && afterSeriesSnapshot === beforeSeriesSnapshot) {
+      return { series, newEpisodesCount: 0 };
+    }
 
     const savedSeries = db.saveSeries(series);
     if (repairedCount > 0 || newEpisodesCount > 0) {

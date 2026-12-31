@@ -583,6 +583,7 @@ export function registerPodcastsRoutes(
   async function refreshSinglePodcastInternal(show: AudioShow): Promise<{ show: AudioShow; newEpisodesCount: number }> {
     if (show.showType !== 'podcast') return { show, newEpisodesCount: 0 };
 
+    const beforeShowSnapshot = JSON.stringify({ ...show, lastSyncedAt: undefined });
     let fetchedEpisodes: AudioTrack[] = [];
     const feedUrlToUse = show.feedUrl;
 
@@ -615,6 +616,9 @@ export function registerPodcastsRoutes(
 
     if (fetchedEpisodes.length === 0) {
       show.lastSyncedAt = new Date().toISOString();
+      if (JSON.stringify({ ...show, lastSyncedAt: undefined }) === beforeShowSnapshot) {
+        return { show, newEpisodesCount: 0 };
+      }
       return { show: db.saveAudioShow(show), newEpisodesCount: 0 };
     }
 
@@ -689,6 +693,10 @@ export function registerPodcastsRoutes(
     }));
 
     show.lastSyncedAt = new Date().toISOString();
+    const afterShowSnapshot = JSON.stringify({ ...show, lastSyncedAt: undefined });
+    if (newEpisodesCount === 0 && afterShowSnapshot === beforeShowSnapshot) {
+      return { show, newEpisodesCount: 0 };
+    }
     const savedShow = db.saveAudioShow(show);
 
     return { show: savedShow, newEpisodesCount };

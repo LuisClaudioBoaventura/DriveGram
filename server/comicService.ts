@@ -23,19 +23,71 @@ export interface ComicManifest {
   format: 'cbz' | 'cbr';
 }
 
-// In-memory cache for page extractions: fileId -> { manifest, cache: Map<pageIndex, { buffer, mimeType }> }
-const comicCache = new Map<string, {
+// Bounded O(1) LRU cache for comic manifests and extracted page buffers
+const MAX_CACHED_COMICS = 6;
+const MAX_CACHED_COMIC_BYTES = 128 * 1024 * 1024; // 128 MB total budget across cached pages
+const MAX_ZIP_INDEX_CACHE_FILE_BYTES = 32 * 1024 * 1024; // cache parsed JSZip only for CBZs <= 32 MB
+const COMIC_CACHE_TTL_MS = 30 * 60 * 1000;
+
+interface ComicCacheEntry {
   manifest: ComicManifest;
   pageBuffers: Map<number, { buffer: Buffer; mimeType: string }>;
+  zipInstance?: JSZip;
   lastAccessed: number;
-}>();
+  cachedBytes: number;
+}
+
+const comicCache = new Map<string, ComicCacheEntry>();
+let totalCachedPageBytes = 0;
+
+function removeComicEntry(id: string): void {
+  const entry = comicCache.get(id);
+  if (!entry) return;
+  totalCachedPageBytes = Math.max(0, totalCachedPageBytes - entry.cachedBytes);
+  entry.pageBuffers.clear();
+  entry.zipInstance = undefined;
+  comicCache.delete(id);
+}
+
+function touchComicEntry(id: string, entry: ComicCacheEntry): void {
+  entry.lastAccessed = Date.now();
+  comicCache.delete(id);
+  comicCache.set(id, entry);
+}
+
+function evictComicCacheIfNeeded(): void {
+  while (comicCache.size > MAX_CACHED_COMICS) {
+    const oldestKey = comicCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    removeComicEntry(oldestKey);
+  }
+  while (totalCachedPageBytes > MAX_CACHED_COMIC_BYTES && comicCache.size > 0) {
+    const oldestKey = comicCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = comicCache.get(oldestKey);
+    if (!oldest) break;
+    if (comicCache.size === 1 && oldest.pageBuffers.size > 1) {
+      // Evict oldest single page from the only cached comic
+      const oldestPageKey = oldest.pageBuffers.keys().next().value;
+      if (oldestPageKey === undefined) break;
+      const oldestPage = oldest.pageBuffers.get(oldestPageKey);
+      if (oldestPage) {
+        oldest.cachedBytes = Math.max(0, oldest.cachedBytes - oldestPage.buffer.length);
+        totalCachedPageBytes = Math.max(0, totalCachedPageBytes - oldestPage.buffer.length);
+      }
+      oldest.pageBuffers.delete(oldestPageKey);
+    } else {
+      removeComicEntry(oldestKey);
+    }
+  }
+}
 
 // Clear cache if unused for > 30 minutes
 const comicCacheCleanupTimer = setInterval(() => {
   const now = Date.now();
-  for (const [id, entry] of comicCache.entries()) {
-    if (now - entry.lastAccessed > 30 * 60 * 1000) {
-      comicCache.delete(id);
+  for (const [id, entry] of [...comicCache.entries()]) {
+    if (now - entry.lastAccessed > COMIC_CACHE_TTL_MS) {
+      removeComicEntry(id);
     }
   }
 }, 5 * 60 * 1000);
@@ -80,22 +132,36 @@ function findUnrarWasmBinary(): ArrayBuffer | undefined {
 }
 
 export const comicService = {
+  getCacheStats(): { comicCount: number; cachedBytes: number } {
+    return { comicCount: comicCache.size, cachedBytes: totalCachedPageBytes };
+  },
+
+  clearCache(): void {
+    for (const id of [...comicCache.keys()]) {
+      removeComicEntry(id);
+    }
+  },
+
   async getManifest(fileId: string, filePath: string, originalName: string): Promise<ComicManifest> {
     const existing = comicCache.get(fileId);
     if (existing) {
-      existing.lastAccessed = Date.now();
+      touchComicEntry(fileId, existing);
       return existing.manifest;
     }
 
-    if (!fs.existsSync(filePath)) {
+    let fileStats: fs.Stats;
+    try {
+      fileStats = await fs.promises.stat(filePath);
+    } catch {
       throw new Error('Arquivo de HQ/Comic não encontrado no disco');
     }
 
     const ext = path.extname(originalName).toLowerCase();
-    const fileBuffer = fs.readFileSync(filePath);
+    const fileBuffer = await fs.promises.readFile(filePath);
 
     let pages: string[] = [];
     let format: 'cbz' | 'cbr' = ext === '.cbr' ? 'cbr' : 'cbz';
+    let cachedZipInstance: JSZip | undefined = undefined;
 
     // Try as ZIP first (many CBRs are actually ZIPs with .cbr extension)
     try {
@@ -114,6 +180,9 @@ export const comicService = {
       if (zipPages.length > 0) {
         pages = zipPages.sort(naturalCompare);
         format = 'cbz';
+        if (fileStats.size <= MAX_ZIP_INDEX_CACHE_FILE_BYTES) {
+          cachedZipInstance = zip;
+        }
       }
     } catch (zipErr) {
       // Not a valid ZIP, proceed to try RAR
@@ -176,11 +245,15 @@ export const comicService = {
       format
     };
 
-    comicCache.set(fileId, {
+    const entry: ComicCacheEntry = {
       manifest,
       pageBuffers: new Map(),
-      lastAccessed: Date.now()
-    });
+      zipInstance: cachedZipInstance,
+      lastAccessed: Date.now(),
+      cachedBytes: 0
+    };
+    comicCache.set(fileId, entry);
+    evictComicCacheIfNeeded();
 
     return manifest;
   },
@@ -196,7 +269,7 @@ export const comicService = {
       throw new Error('Falha ao inicializar HQ');
     }
 
-    cacheEntry.lastAccessed = Date.now();
+    touchComicEntry(fileId, cacheEntry);
 
     if (pageIndex < 0 || pageIndex >= cacheEntry.manifest.totalPages) {
       throw new Error(`Página ${pageIndex} fora do intervalo (1 a ${cacheEntry.manifest.totalPages})`);
@@ -204,11 +277,13 @@ export const comicService = {
 
     const cachedPage = cacheEntry.pageBuffers.get(pageIndex);
     if (cachedPage) {
+      // Promote page recency inside entry LRU map
+      cacheEntry.pageBuffers.delete(pageIndex);
+      cacheEntry.pageBuffers.set(pageIndex, cachedPage);
       return cachedPage;
     }
 
     const pagePath = cacheEntry.manifest.pages[pageIndex];
-    const fileBuffer = fs.readFileSync(filePath);
     const fileExt = path.extname(pagePath).toLowerCase();
     
     let mimeType = 'image/jpeg';
@@ -221,9 +296,16 @@ export const comicService = {
 
     if (cacheEntry.manifest.format === 'cbz') {
       if (cacheEntry.manifest.totalPages === 1 && IMAGE_EXTENSIONS.has(path.extname(filePath).toLowerCase())) {
-        pageBuffer = fileBuffer;
+        pageBuffer = await fs.promises.readFile(filePath);
       } else {
-        const zip = await JSZip.loadAsync(fileBuffer);
+        let zip = cacheEntry.zipInstance;
+        if (!zip) {
+          const fileBuffer = await fs.promises.readFile(filePath);
+          zip = await JSZip.loadAsync(fileBuffer);
+          if (fileBuffer.length <= MAX_ZIP_INDEX_CACHE_FILE_BYTES) {
+            cacheEntry.zipInstance = zip;
+          }
+        }
         const normTarget = pagePath.replace(/\\/g, '/').toLowerCase();
         const baseTarget = path.basename(pagePath).toLowerCase();
 
@@ -242,6 +324,7 @@ export const comicService = {
         pageBuffer = await zipEntry.async('nodebuffer');
       }
     } else {
+      const fileBuffer = await fs.promises.readFile(filePath);
       const wasmBinary = findUnrarWasmBinary();
       let extractor: any = null;
       let tempDir: string | null = null;
@@ -306,7 +389,7 @@ export const comicService = {
           for (const cp of candidatePaths) {
             const resolved = path.resolve(cp);
             if (resolved.startsWith(path.resolve(tempDir) + path.sep) && fs.existsSync(resolved)) {
-              pageBuffer = fs.readFileSync(resolved);
+              pageBuffer = await fs.promises.readFile(resolved);
               break;
             }
           }
@@ -324,7 +407,12 @@ export const comicService = {
     }
 
     const result = { buffer: pageBuffer, mimeType };
-    cacheEntry.pageBuffers.set(pageIndex, result);
+    if (pageBuffer.length <= MAX_CACHED_COMIC_BYTES) {
+      cacheEntry.pageBuffers.set(pageIndex, result);
+      cacheEntry.cachedBytes += pageBuffer.length;
+      totalCachedPageBytes += pageBuffer.length;
+      evictComicCacheIfNeeded();
+    }
     return result;
   }
 };

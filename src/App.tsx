@@ -12,20 +12,15 @@ import { FloatingYouTubePlaylistPlayer } from './components/FloatingYouTubePlayl
 import { ComicsCatalog } from './components/ComicsCatalog.js';
 import { NewComicModal } from './components/NewComicModal.js';
 import { EditComicModal } from './components/EditComicModal.js';
-import { VideosCatalog } from './components/VideosCatalog.js';
 import { NewVideoModal } from './components/NewVideoModal.js';
 import { EditVideoModal } from './components/EditVideoModal.js';
 import { ApiKeysManagerModal } from './components/ApiKeysManagerModal.js';
-import { PersonalVideosCatalog } from './components/PersonalVideosCatalog.js';
 import { NewPersonalVideoModal } from './components/NewPersonalVideoModal.js';
 import { EditPersonalVideoModal } from './components/EditPersonalVideoModal.js';
-import { RecipesCatalog } from './components/RecipesCatalog.js';
 import { NewRecipeModal } from './components/NewRecipeModal.js';
 import { EditRecipeModal } from './components/EditRecipeModal.js';
-import { SeriesCatalog } from './components/SeriesCatalog.js';
 import { NewSeriesModal } from './components/NewSeriesModal.js';
 import { EditSeriesModal } from './components/EditSeriesModal.js';
-import { AudioCatalog } from './components/AudioCatalog.js';
 import { NewAudioModal } from './components/NewAudioModal.js';
 import { EditAudioModal } from './components/EditAudioModal.js';
 import { AdultVaultLockModal } from './components/AdultVaultLockModal.js';
@@ -33,7 +28,6 @@ import { NewAdultVideoModal } from './components/NewAdultVideoModal.js';
 import { EditAdultVideoModal } from './components/EditAdultVideoModal.js';
 import { PerformerModal } from './components/PerformerModal.js';
 import { UploadManager } from './components/UploadManager.js';
-import { AuthModal } from './components/AuthModal.js';
 import { LoginRequiredModal } from './components/LoginRequiredModal.js';
 import { FolderModal } from './components/FolderModal.js';
 import { CourseModal } from './components/CourseModal.js';
@@ -48,6 +42,12 @@ import type { YouTubeTargetType } from './components/YouTubeImportModal.js';
 import { UpdateModal } from './components/UpdateModal.js';
 
 const CourseView = lazy(() => import('./components/CourseView.js').then(m => ({ default: m.CourseView })));
+const VideosCatalog = lazy(() => import('./components/VideosCatalog.js').then(m => ({ default: m.VideosCatalog })));
+const PersonalVideosCatalog = lazy(() => import('./components/PersonalVideosCatalog.js').then(m => ({ default: m.PersonalVideosCatalog })));
+const RecipesCatalog = lazy(() => import('./components/RecipesCatalog.js').then(m => ({ default: m.RecipesCatalog })));
+const SeriesCatalog = lazy(() => import('./components/SeriesCatalog.js').then(m => ({ default: m.SeriesCatalog })));
+const AudioCatalog = lazy(() => import('./components/AudioCatalog.js').then(m => ({ default: m.AudioCatalog })));
+const AuthModal = lazy(() => import('./components/AuthModal.js').then(m => ({ default: m.AuthModal })));
 const BooksCatalog = lazy(() => import('./components/BooksCatalog.js').then(m => ({ default: m.BooksCatalog })));
 const BookReaderView = lazy(() => import('./components/BookReaderView.js').then(m => ({ default: m.BookReaderView })));
 const ComicStudioView = lazy(() => import('./components/ComicStudioView.js').then(m => ({ default: m.ComicStudioView })));
@@ -1110,6 +1110,7 @@ export function App() {
             />
           ) : fs.activeTab === 'videos' ? (
             /* Videos & Movies Catalog */
+            <Suspense fallback={<ViewLoadingFallback />}>
             <VideosCatalog
               videos={videos.videos}
               categories={videos.categories}
@@ -1140,8 +1141,10 @@ export function App() {
               }}
               onShowToast={showToast}
             />
+            </Suspense>
           ) : fs.activeTab === 'personal-videos' ? (
             /* Personal Videos & Photos Catalog */
+            <Suspense fallback={<ViewLoadingFallback />}>
             <PersonalVideosCatalog
               videos={personalVideos.personalVideos}
               categories={personalVideos.categories}
@@ -1171,8 +1174,10 @@ export function App() {
               }}
               onShowToast={showToast}
             />
+            </Suspense>
           ) : fs.activeTab === 'recipes' ? (
             /* Dedicated Recipes & Cooking Catalog */
+            <Suspense fallback={<ViewLoadingFallback />}>
             <RecipesCatalog
               recipes={recipes.recipes}
               categories={recipes.categories}
@@ -1206,8 +1211,10 @@ export function App() {
               }}
               onShowToast={showToast}
             />
+            </Suspense>
           ) : fs.activeTab === 'series' ? (
             /* Series & Animes Catalog */
+            <Suspense fallback={<ViewLoadingFallback />}>
             <SeriesCatalog
               seriesList={series.seriesList}
               categories={series.categories}
@@ -1239,8 +1246,10 @@ export function App() {
               }}
               onShowToast={showToast}
             />
+            </Suspense>
           ) : fs.activeTab === 'podcasts' ? (
             /* Music & Podcasts Catalog */
+            <Suspense fallback={<ViewLoadingFallback />}>
             <AudioCatalog
               audioShows={audioShows.audioShows}
               categories={audioShows.categories}
@@ -1272,6 +1281,7 @@ export function App() {
               }}
               onShowToast={showToast}
             />
+            </Suspense>
           ) : fs.activeTab === 'adult' ? (
             /* Adult +18 Content Catalog / Lock Screen */
             adultVault.isUnlocked ? (
@@ -1487,24 +1497,28 @@ export function App() {
       />
 
       {/* Telegram MTProto Auth Modal */}
-      <AuthModal
-        isOpen={isAuthModalOpen}
-        onClose={() => setIsAuthModalOpen(false)}
-        authState={tg.authState}
-        onStartQrLogin={tg.startQrLogin}
-        onGetQrStatus={tg.getQrStatus}
-        onSendCode={tg.sendCode}
-        onSignIn={tg.signIn}
-        onDisconnect={tg.disconnect}
-        onSuccessAuth={() => {
-          tg.fetchStatus();
-          fs.refresh();
-          courses.refreshCourses();
-          books.refreshBooks();
-        }}
-        onOpenMobileServerSettings={() => setIsMobileServerModalOpen(true)}
-        loading={tg.loading}
-      />
+      {isAuthModalOpen && (
+        <Suspense fallback={null}>
+          <AuthModal
+            isOpen={isAuthModalOpen}
+            onClose={() => setIsAuthModalOpen(false)}
+            authState={tg.authState}
+            onStartQrLogin={tg.startQrLogin}
+            onGetQrStatus={tg.getQrStatus}
+            onSendCode={tg.sendCode}
+            onSignIn={tg.signIn}
+            onDisconnect={tg.disconnect}
+            onSuccessAuth={() => {
+              tg.fetchStatus();
+              fs.refresh();
+              courses.refreshCourses();
+              books.refreshBooks();
+            }}
+            onOpenMobileServerSettings={() => setIsMobileServerModalOpen(true)}
+            loading={tg.loading}
+          />
+        </Suspense>
+      )}
 
       {/* Cloud Sync & Backup Restore Modal */}
       {isSyncModalOpen && (

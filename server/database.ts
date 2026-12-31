@@ -770,6 +770,7 @@ class Database {
 
     for (let course of courses) {
       if (!course.folderId) continue;
+      const beforeSnapshot = JSON.stringify(course);
       
       const rootFolder = folders.find(f => f.id === course.folderId);
       if (!rootFolder) continue;
@@ -927,7 +928,9 @@ class Database {
         }
       }
 
-      course.updatedAt = new Date().toISOString();
+      if (JSON.stringify(course) !== beforeSnapshot) {
+        course.updatedAt = new Date().toISOString();
+      }
     }
   }
 
@@ -942,6 +945,7 @@ class Database {
 
     for (let book of books) {
       if (!book.folderId) continue;
+      const beforeSnapshot = JSON.stringify(book);
       
       const subFolders = (this.data.folders || []).filter(f => !f.isTrash && f.parentId === book.folderId);
       const validFolderIds = new Set([book.folderId, ...subFolders.map(sf => sf.id)]);
@@ -1012,7 +1016,9 @@ class Database {
         book.format = 'ebook';
       }
 
-      book.updatedAt = new Date().toISOString();
+      if (JSON.stringify(book) !== beforeSnapshot) {
+        book.updatedAt = new Date().toISOString();
+      }
     }
   }
 
@@ -1025,6 +1031,7 @@ class Database {
 
     for (let comic of comics) {
       if (!comic.folderId) continue;
+      const beforeSnapshot = JSON.stringify(comic);
 
       const subFolders = folders.filter(f => f.parentId === comic.folderId);
       const subFolderIds = new Set(subFolders.map(sf => sf.id));
@@ -1055,7 +1062,9 @@ class Database {
         });
       }
 
-      comic.updatedAt = new Date().toISOString();
+      if (JSON.stringify(comic) !== beforeSnapshot) {
+        comic.updatedAt = new Date().toISOString();
+      }
     }
   }
 
@@ -1116,6 +1125,7 @@ class Database {
       videoExts.has((f.extension || '').toLowerCase());
 
     for (const video of videos) {
+      const beforeSnapshot = JSON.stringify(video);
       if (video.coverImage && /^\/api\/files\/([^/]+)\/stream$/.test(video.coverImage)) {
         video.coverImage = video.coverImage.replace(/^\/api\/files\/([^/]+)\/stream$/, '/api/stream/$1');
       }
@@ -1157,7 +1167,9 @@ class Database {
           }
         }
       }
-      video.updatedAt = new Date().toISOString();
+      if (JSON.stringify(video) !== beforeSnapshot) {
+        video.updatedAt = new Date().toISOString();
+      }
     }
   }
 
@@ -1210,6 +1222,7 @@ class Database {
 
     for (let series of seriesList) {
       if (!series.folderId) continue;
+      const beforeSnapshot = JSON.stringify(series);
 
       const subFolders = folders.filter(f => f.parentId === series.folderId);
       subFolders.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
@@ -1304,7 +1317,9 @@ class Database {
         ];
       }
 
-      series.updatedAt = new Date().toISOString();
+      if (JSON.stringify(series) !== beforeSnapshot) {
+        series.updatedAt = new Date().toISOString();
+      }
     }
   }
 
@@ -1316,6 +1331,7 @@ class Database {
 
     for (let show of audioShows) {
       if (!show.folderId) continue;
+      const beforeSnapshot = JSON.stringify(show);
 
       // Only match files directly inside this show's dedicated folder
       const audioFiles = files.filter(f => 
@@ -1367,7 +1383,9 @@ class Database {
       }
 
       show.tracks = updatedTracks;
-      show.updatedAt = new Date().toISOString();
+      if (JSON.stringify(show) !== beforeSnapshot) {
+        show.updatedAt = new Date().toISOString();
+      }
     }
   }
 
@@ -5432,7 +5450,7 @@ class Database {
     const file = this.data.files.find(f => f.id === fileId);
     if (file) {
       file.cachedAt = new Date().toISOString();
-      this.save(this.data, false);
+      this.save(this.data, true);
     }
   }
 
@@ -5533,9 +5551,9 @@ class Database {
     this.save(this.data, false);
   }
 
-  public updateSettings(settings: Partial<DatabaseSchema['settings']>) {
+  public updateSettings(settings: Partial<DatabaseSchema['settings']>, skipBackup = false) {
     this.data.settings = { ...this.data.settings, ...settings };
-    this.save(this.data, false);
+    this.save(this.data, skipBackup);
   }
 
   public getReferencedCoverFiles(): Set<string> {
